@@ -128,3 +128,13 @@ test('the stop is never disabled: while one is sent, it leads to its progress', 
   header.busy(false);
   assert.equal(stop.getAttribute('aria-busy'), 'false');
 });
+
+test('signOutFailed surfaces and clears the sign-out error in the account menu', (t) => {
+  const { header, opener, root } = mount(t);
+  opener('account-actions').click(); flushSync();
+  assert.equal(root.querySelector('[role=alert]'), null);
+  header.signOutFailed(true);
+  assert.equal(root.querySelector('[role=alert]')?.textContent, 'Sign-out failed. Try again.');
+  header.signOutFailed(false);
+  assert.equal(root.querySelector('[role=alert]'), null);
+});
