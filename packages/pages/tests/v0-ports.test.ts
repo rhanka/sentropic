@@ -47,24 +47,27 @@ test('zip entries reject symlinks, special files and encrypted entries', () => {
   assert.match(zipEntriesError([{ ...index, encrypted: true }]), /Encrypted/);
 });
 
-// mp4 stays refused: the @sentropic/artifacts check reads `ftyp` at byte 0, so it rejects every real mp4.
-test('media files: webm is accepted, mp4 and mp3 stay refused', () => {
+test('media files: webm and mp4 are accepted, mp3 stays refused', () => {
   assert.equal(assetMime('clip.webm'), 'video/webm');
-  assert.equal(assetMime('clip.mp4'), '');
+  assert.equal(assetMime('clip.mp4'), 'video/mp4');
   assert.equal(assetMime('song.mp3'), '');
   assert.equal(bundleError([
     { path: 'index.html', size: 1, mime: 'text/html' },
     { path: 'extract.webm', size: 10, mime: 'video/webm' },
+    { path: 'extract.mp4', size: 10, mime: 'video/mp4' },
   ], true), '');
   assert.equal(zipEntriesError([index, { path: 'media/extract.WEBM', size: 10 }]), '');
-  assert.match(zipEntriesError([index, { path: 'extract.mp4', size: 1 }]), /File type/);
+  assert.equal(zipEntriesError([index, { path: 'media/extract.MP4', size: 10 }]), '');
   assert.match(zipEntriesError([index, { path: 'song.mp3', size: 1 }]), /File type/);
 });
 
-test('media files: the publish-time magic check reads the webm header', () => {
+test('media files: the publish-time magic check reads the webm and mp4 headers', () => {
   const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, ...Array(12).fill(7)]);
   assert.doesNotThrow(() => validateFileBytes('video/webm', webm));
   assert.throws(() => validateFileBytes('video/webm', Buffer.from('not a webm file')), /magic bytes mismatch/);
+  const mp4 = Buffer.from([0, 0, 0, 0x18, ...Buffer.from('ftypisom'), 0, 0, 2, 0, ...Buffer.from('isommp42')]);
+  assert.doesNotThrow(() => validateFileBytes('video/mp4', mp4));
+  assert.throws(() => validateFileBytes('video/mp4', webm), /magic bytes mismatch/);
   assert.throws(() => validateFileBytes('audio/mpeg', webm), /outside the server ceiling/);
 });
 
