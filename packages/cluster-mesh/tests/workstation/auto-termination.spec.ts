@@ -121,15 +121,44 @@ it('keeps serving latched if an interactive stop crashes just before cancelling 
   } finally { cleanup(); }
 });
 
-it.each(['revoked', 'kill', 'expired', 'refused'])('disarms on %s before the drain', async cause => {
+it.each(['notice', 'notice then kill', 'handshake', 'deadline'])('the end of the site only pauses an automatic worker (%s)', async cause => {
+  const { box, site, client, setting, before, grants, ended, cleanup } = await worker();
+  try {
+    const first = site.sockets.at(-1)!;
+    if (cause === 'handshake') first.receive('err', { code: 'v1-timebox-expired', retryable: false });
+    else {
+      first.admit(true, cause === 'deadline' ? 3_000 : 120_000);
+      if (cause === 'deadline') site.advance(3_000);
+      else first.receive('enrol.lifecycle', { kind: 'hard-expired' });
+      expect(client.getAuthority()).toBeNull();
+      if (cause === 'notice then kill') {
+        first.receive('kill');
+        expect(ended).toHaveBeenCalledExactlyOnceWith('killed');
+        return expect(readRemoteSetting(box.env)).toBeNull();
+      }
+      site.advance(50);
+    }
+    expect(client.getState()).toBe('disconnected');
+    if (cause !== 'deadline') expect(client.readLinkStatus()?.reason).toBe('v1-timebox-expired');
+    // The site answers again later, with another end.
+    for (let i = 0; i < 60 && site.sockets.at(-1) === first; i++) site.advance(1_000);
+    expect(site.sockets.at(-1)).not.toBe(first);
+    site.sockets.at(-1)!.admit(true, 3_600_000);
+    expect(client.getState()).toBe('ready');
+    expect(ended).not.toHaveBeenCalled();
+    expect(readRemoteSetting(box.env)).toEqual(setting);
+    expect(grants()).toEqual(before);
+  } finally { cleanup(); }
+});
+
+it.each(['revoked', 'kill', 'refused'])('disarms on %s before the drain', async cause => {
   const { box, site, ended, cleanup, grants } = await worker();
   try {
     const socket = site.sockets.at(-1)!;
     if (cause === 'refused') socket.receive('err', { code: 'invalid-signature', retryable: false });
     else {
       socket.admit();
-      if (cause === 'expired') { socket.receive('enrol.lifecycle', { kind: 'hard-expired' }); site.advance(50); }
-      else socket.receive(cause);
+      socket.receive(cause);
     }
     expect(ended).toHaveBeenCalledOnce();
     expect(readRemoteSetting(box.env)).toBeNull();
