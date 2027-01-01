@@ -175,6 +175,7 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SessionFileStart',
   'workstation/local/h2a/runtime/remote-agent/file-store.ts -> trunk/index.ts#SessionFileType',
   'workstation/local/h2a/runtime/remote-agent/file-types.ts -> trunk/index.ts#SessionFileType',
+  'workstation/local/h2a/runtime/remote-agent/phone-auth.ts -> trunk/index.ts#PhoneArgs',
   'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SESSION_FILE_MAX_BYTES',
   'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SESSION_FILE_MAX_COUNT',
   'workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts -> trunk/index.ts#SessionFileReply',

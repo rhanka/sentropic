@@ -40,9 +40,9 @@
 - [x] **Lot 1 — Shared types and vector (W1)**
   - [x] Closed bodies and guards in `src/trunk/phone.ts`, vector `tests/workstation/fixtures/phone-v1.json`.
   - [x] Tests of the vector and of every shape.
-- [ ] **Lot 2 — Permission of one phone (W2)**
+- [x] **Lot 2 — Permission of one phone (W2)**
   - [x] One-use code, stored key, fingerprint in `status`, with tests.
-  - [ ] Both ceremonies, verified on the workstation.
+  - [x] Both ceremonies, verified on the workstation.
 - [ ] **Lot 3 — List, grant and withdrawal (W3)**
   - [ ] Phone list, strict batch grant, withdrawal of exact grants.
 - [ ] **Lot 4 — Link (W4)**
