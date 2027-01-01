@@ -99,9 +99,13 @@ test('a failed sign-out keeps the existing menu open for a retry despite the soc
       return response;
     };
   });
-  const socket = page.waitForEvent('websocket', { predicate: (ws) => ws.url().endsWith('/ws/v1') });
+  // The first page may open its own socket late: only the one of the reloaded page counts here.
+  let reloaded = false;
+  page.once('framenavigated', () => { reloaded = true; });
+  const socket = page.waitForEvent('websocket', { predicate: (ws) => reloaded && ws.url().endsWith('/ws/v1') });
+  const closed = socket.then((ws) => ws.waitForEvent('close'));
   await page.reload();
-  const closed = (await socket).waitForEvent('close');
+  await socket;
   const sessionUrl = origin + '/auth/session';
   const logoutUrl = origin + '/auth/logout';
   const loginUrl = origin + '/auth/login';
