@@ -122,21 +122,25 @@ export const syncWorkstationClients = async (clients: readonly WorkstationClient
   });
 };
 
+/** PostgreSQL 42P01, on the error itself or on the cause that the query builder wraps. */
+const isMissingTable = (error: unknown): boolean => {
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } | null };
+  return code === '42P01' || cause?.code === '42P01';
+};
+
 /**
  * Apply the variable before the service listens. Absent, it only withdraws rows that an earlier configuration
- * left: with none, or with a table that cannot be read yet, the service starts as it does without the variable.
+ * left: with none, or on a fresh database without the table, there is nothing to do. Any other failure to read
+ * the table stops the start.
  */
-export const startWorkstationClients = async (
-  text: string | undefined,
-  onUnread: (error: unknown) => void,
-): Promise<void> => {
+export const startWorkstationClients = async (text: string | undefined): Promise<void> => {
   const clients = parseWorkstationClients(text);
   if (text === undefined) {
     try {
       if ((await db.select({ id: oauthClients.id }).from(oauthClients).where(ownedRow).limit(1)).length === 0) return;
     } catch (error) {
-      onUnread(error);
-      return;
+      if (isMissingTable(error)) return;
+      throw error;
     }
   }
   await syncWorkstationClients(clients);

@@ -18,7 +18,7 @@ const clientId = 'remote-workstation-flow';
 const resource = 'https://remote.example.test/enrolment/v1';
 const callback = (port: number) => `http://127.0.0.1:${port}/callback`;
 const verifier = randomBytes(32).toString('base64url');
-const start = (...clients: object[]) => startWorkstationClients(JSON.stringify(clients), (error) => { throw error; });
+const start = (...clients: object[]) => startWorkstationClients(JSON.stringify(clients));
 let cookie = '';
 let userId = '';
 

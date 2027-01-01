@@ -37,9 +37,7 @@ try {
 // This is the one place that applies OAUTH_WORKSTATION_CLIENTS_JSON: the standalone sign-in service issues the
 // workstation tokens. The product API (api/src/index.ts) never does, or its unset variable would withdraw them.
 try {
-  await startWorkstationClients(env.OAUTH_WORKSTATION_CLIENTS_JSON, (error) => {
-    logger.warn({ err: error }, `${OAUTH_WORKSTATION_CLIENTS_ENV} is not set and the client table could not be read`);
-  });
+  await startWorkstationClients(env.OAUTH_WORKSTATION_CLIENTS_JSON);
 } catch (error) {
   logger.error({ err: error }, `${OAUTH_WORKSTATION_CLIENTS_ENV} could not be applied at startup`);
   process.exit(1);

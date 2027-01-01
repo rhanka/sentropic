@@ -11,8 +11,8 @@ import {
 const first = { clientId: 'remote-workstation-sync', resource: 'https://remote.example.test/enrolment/v1' };
 const second = { clientId: 'remote-workstation-other', resource: 'https://other.example.test/enrolment/v1' };
 const ids = [first.clientId, second.clientId];
-const start = (...clients: object[]) => startWorkstationClients(JSON.stringify(clients), (error) => { throw error; });
-const startUnset = () => startWorkstationClients(undefined, (error) => { throw error; });
+const start = (...clients: object[]) => startWorkstationClients(JSON.stringify(clients));
+const startUnset = () => startWorkstationClients(undefined);
 /** `xmin` changes with every write of a row, even one that stores the same values. */
 const table = async () => (await pool.query('SELECT xmin::text AS version, * FROM oauth_clients ORDER BY client_id')).rows;
 const row = async (clientId: string) => (await db.select().from(oauthClients)

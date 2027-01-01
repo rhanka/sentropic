@@ -1,6 +1,7 @@
 /** Workstation clients by configuration: the variable and the row values. No network and no database. */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { db } from '../../src/db/client';
 import { buildOAuthClientRegistration } from '../../src/scripts/oauth-register-client';
 import { buildDisabledOAuthClientDocumentEnv } from '../../src/services/auth/oauth-client-documents';
 import {
@@ -43,7 +44,24 @@ describe('OAUTH_WORKSTATION_CLIENTS_JSON', () => {
   });
 
   it('refuses an invalid value before any database access', async () => {
-    await expect(startWorkstationClients('[{}]', () => {})).rejects.toThrow(/^OAUTH_WORKSTATION_CLIENTS_JSON\[0\]/);
+    await expect(startWorkstationClients('[{}]')).rejects.toThrow(/^OAUTH_WORKSTATION_CLIENTS_JSON\[0\]/);
+  });
+});
+
+describe('a start without the variable', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  const startWithReadError = (error: Error) => {
+    const limit = () => Promise.reject(error);
+    vi.spyOn(db, 'select').mockReturnValue({ from: () => ({ where: () => ({ limit }) }) } as never);
+    return startWorkstationClients(undefined);
+  };
+
+  it('stops when the client table cannot be read, except when it does not exist yet', async () => {
+    const wrapped = (code: string) => new Error('Failed query', { cause: Object.assign(new Error(code), { code }) });
+    for (const code of ['ECONNREFUSED', '57P03', '42501']) {
+      await expect(startWithReadError(wrapped(code))).rejects.toThrow('Failed query');
+    }
+    await expect(startWithReadError(wrapped('42P01'))).resolves.toBeUndefined();
   });
 });
 
