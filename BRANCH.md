@@ -113,7 +113,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] Archives built by make, installed apart, run by Node 24.18: build `4af3438681-105404`.
 - [ ] **Mistral subscription sign-in**
   - [x] Reuse llm-mesh browser enrollment and check the key before saving it.
-  - [ ] Wire `stp login` and `/login` with subscription-first guidance.
+  - [x] Wire `stp login` and `/login` with subscription-first guidance.
   - [ ] Cover sign-in outcomes and credential handling with a fake server.
   - [ ] Verify cluster-mesh, llm-mesh and llm-gateway in GitHub CI.
 - [ ] **Lot 3 — Proof on Mistral, on a scratch clone**

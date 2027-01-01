@@ -150,7 +150,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     const { endpoint, control, accounts } = await connection();
     const { launchContract, OWNER } = await import('./policy.js');
     const routingContract = launchContract(accounts);
-    if (!routingContract) throw new ModelProblem('Enter a Mistral API key with /key');
+    if (!routingContract) throw new ModelProblem('Connect with your Mistral subscription using stp login.');
     if (issued?.endpoint === endpoint && issued.expires > Date.now() + REFRESH_MARGIN_MS) return issued;
     const { key, sessionRef, expiresAt } = await control.acquireSession({ ownerScopeRef: OWNER, workspaceRef: options.folder,
       clientSessionRef: `stp-${randomUUID()}`, ttlDays: SESSION_MS / 86_400_000, routingContract });

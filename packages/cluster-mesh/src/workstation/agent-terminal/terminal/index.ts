@@ -11,6 +11,7 @@ import { saysNothing } from '../session/loop.js';
 import { readArguments } from './arguments.js';
 import { chosenSession, enterKey, modelInventory, startModel, type ChoosingParts } from './choosing.js';
 import { createCommands, IN_CONDUCTOR, NEED_MESSAGES } from './commands.js';
+import { login } from './login.js';
 import type { TerminalParts } from './parts.js';
 import { TEXTS } from './texts.js';
 import { projectInstructions, trustedFolder } from './trust.js';
@@ -176,6 +177,9 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       case 'wrong': screen.line('error', request.why); screen.text(TEXTS.usage); return 2;
       case 'help': screen.text(`${TEXTS.usage}\n\n${TEXTS.commandHelp}\n  ${loopText(env).usage}`); return 0;
       case 'version': screen.text(parts.version); return 0;
+      case 'login':
+        if (!keyboard) { screen.line('error', TEXTS.loginNeedsTerminal); return 1; }
+        return await login(choosing) ? 0 : 1;
       case 'key': if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } return await enterKey(choosing) ? 0 : 1;
       case 'models': {
         const rows = await modelInventory({ ...choosing, keyboard }, () => models.models());
@@ -191,7 +195,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     if (trusted && !conductor) {
       instructions = projectInstructions(folder);
       if (instructions.length > 0) screen.line('notice', TEXTS.instructionsAvailable(instructions));
-    } else if (!trusted) screen.line('notice', conductor ? TEXTS.notTrustedConductor : TEXTS.notTrusted);
+    } else if (!trusted && !script) screen.line('notice', conductor ? TEXTS.notTrustedConductor : TEXTS.notTrusted);
 
     const id = request.do === 'answer' ? undefined : await chosenSession(request.session, { store, keyboard: choosing.keyboard, screen, conductor: conductor !== null });
     if (id === null) return 0;

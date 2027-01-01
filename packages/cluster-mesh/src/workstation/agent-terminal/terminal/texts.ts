@@ -8,16 +8,25 @@ const day = (iso: string): string => {
   return Number.isNaN(date.getTime()) ? iso
     : `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 };
-const STATES: Readonly<Record<ModelRow['state'], string>> = { ready: 'Ready', answers: 'Answers only, no tools', login: 'Needs an API key', down: 'Cannot serve' };
+const CONNECTION_HELP = [
+  '  stp login            Connect with your Mistral subscription',
+  '  stp key              Enter a Mistral API key',
+].join('\n');
+
+const STATES: Readonly<Record<ModelRow['state'], string>> = { ready: 'Ready', answers: 'Answers only, no tools', login: 'Not connected', down: 'Cannot serve' };
 export const TEXTS = {
   usage: ['Usage:', '  stp                  talk in this folder', '  stp -c               continue the last session', '  stp -r [id]          list the sessions, or open one',
-    '  stp --ask            ask before file changes and shell commands; offline bash asks only when a script wants to change files',
+    '  stp --ask            ask before file changes and shell commands',
+    '                       offline bash asks when a script changes files',
     '  stp --yolo           skip tool approval prompts, including for host commands',
-    '  stp -p "text"        one answer for a script: it uses read-only tools and offline bash, which saves nothing', '  stp --conductor      serve this repository through h2a: read, search, answer the other sessions (with -c or -r to continue)',
+    '  stp -p "text"        one answer with read-only tools and offline bash',
+    '  stp --conductor      read, search and answer other sessions through h2a',
+    '                       use -c or -r to continue',
     '  stp models           models and readiness',
-    '  stp key              enter the Mistral API key'].join('\n'),
-  commandHelp: ['Commands:', '  /model [name]              change the model, the conversation stays', '  /key                       enter the Mistral API key',
-    '  /memory                    what was recalled, and whether this session is recorded', '  /sessions                  running sessions of all CLIs',
+    CONNECTION_HELP].join('\n'),
+  commandHelp: ['Commands:', '  /model [name]              change the model, the conversation stays', '  /login                     Connect with your Mistral subscription',
+    '  /key                       Enter a Mistral API key',
+    '  /memory                    recalled memory and recording status', '  /sessions                  running sessions of all CLIs',
     '  /inbox                     read the messages', '  /send <session> <text>     send a message', '  /seat                      conductor: address and seat',
     '  /compact [subject]         replace the start of the conversation by a summary',
     '  /clear                     start a new conversation', '  /help, /exit', '  Ctrl-C stops the reply or the command; twice at an empty prompt, it leaves.',
@@ -66,7 +75,11 @@ export const TEXTS = {
   loginExpired: 'Mistral sign-in timed out.',
   loginFailed: 'Mistral sign-in could not be completed.',
   keyCooldown: 'The Mistral account is temporarily rate limited.',
-  keyNeeded: 'Enter a Mistral API key with /key.',
+  keyNeeded: 'Use stp login to connect.',
+  connectionHelp: CONNECTION_HELP,
+  loginTakesNoArgs: 'Sign-in takes no arguments.',
+  loginNeedsTerminal: 'Run stp login in a terminal to connect.',
+  printLogin: 'Connect with your Mistral subscription using stp login.',
   keyPrompt: 'Mistral API key (hidden, Enter to cancel) > ',
   keyTakesNoArgs: 'Enter the API key at the hidden prompt.',
   keySaved: 'Mistral API key saved.',
@@ -74,20 +87,21 @@ export const TEXTS = {
   notOffered: 'the provider does not offer this model to the account',
   unknownModel: 'unknown model',
   noModel: 'No account can serve a model.',
-  nobodyChooses: 'No usable model is configured, and nobody can choose one here. Start stp in a terminal once.',
+  nobodyChooses: 'No usable model is configured and nobody can choose one here.',
   modelRefused: (id: string, why: string) => `${id}: ${why}`,
   modelAnswersOnly: (id: string) => `${id} answers only: it cannot read files, edit or run commands.`,
   severalModels: (ids: readonly string[]) => `Several models have this word: ${ids.join(', ')}`,
   modelsTitle: 'Models that can serve now:',
   modelRow: (index: string, row: ModelRow) => `  ${index.padStart(2)}  ${row.id}${row.state === 'answers' ? '  (answers only)' : ''}`,
-  modelPrompt: 'Number, [k] API key, or Enter to leave > ',
+  modelPrompt: 'Number, [l] login, [k] API key, or Enter to leave > ',
+  connectPrompt: '[l] login, [k] API key, or Enter to leave > ',
   keepPrompt: (id: string) => `Start with ${id} every time? [y] yes  [Enter] no > `,
   kept: (id: string) => `Kept: stp starts with ${id}.`,
   modelsPage: (rows: readonly ModelRow[]) => [
     ...(['ready', 'answers', 'login', 'down'] as const).flatMap((state) => {
       const some = rows.filter((row) => row.state === state);
       return some.length === 0 ? [] : [`${STATES[state]}:`, ...some.map((row) => `  ${row.id}${row.note && state !== 'answers' ? `  ${row.note}` : ''}`)];
-    })].join('\n'),
+    }), CONNECTION_HELP].join('\n'),
   configUnreadable: (file: string) => `Not a readable configuration file: ${file}`,
   configNotWritten: (file: string) => `The choice could not be written in ${file}`,
   repositoryKeysIgnored: (names: readonly string[]) => `The configuration of this repository can only choose a model. Ignored: ${names.join(', ')}`,

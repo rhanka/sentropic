@@ -90,12 +90,13 @@ it('says why the configured model is refused, offers the others, and changes not
   expect(desk.did).toEqual(['messages closed', 'gateway stopped']);
 });
 
-it('asks for the Mistral API key when no model can serve and then opens a session', async () => {
+it('offers subscription sign-in first and can start a session with an API key', async () => {
   desk.rows = [];
-  desk.typed = ['', 'test-mistral-key', '1', '', 'hello'];
+  desk.typed = ['', 'k', 'test-mistral-key', '1', '', 'hello'];
   expect(await desk.run()).toBe(0);
   expect(desk.did).toContain('import Mistral key');
   expect(desk.did).toContain('mistral-a <- hello');
+  expect(desk.out).toMatch(/stp login[^\n]*\n\s+stp key/);
   expect(desk.out).not.toContain('test-mistral-key');
 });
 
@@ -114,7 +115,7 @@ it.each(['r', ''])('handles startup inventory failures and a refused replacement
     },
   };
   desk.parts = { models };
-  desk.typed = ['', retry, 'wrong', 'good', '1', '', 'hello'];
+  desk.typed = ['', retry, 'k', 'wrong', 'good', '1', '', 'hello'];
   expect(await desk.run()).toBe(retry ? 0 : 1);
   expect(desk.out).toContain('HTTP 503');
   expect(desk.prompts.filter(prompt => prompt.includes('hidden'))).toHaveLength(retry ? 2 : 0);
@@ -150,6 +151,14 @@ it('answers a script on its output alone, asks nothing, and closes everything', 
   desk.rows = [row('mistral-a', 'mistral'), row('muse-a', 'muse')];
   expect(await desk.run('-p', 'again')).toBe(1);
   expect(desk.out).toContain('nobody can choose');
+});
+
+it('points a disconnected script to stp login without a prompt', async () => {
+  desk.rows = [row('mistral-a', 'mistral', 'login')];
+  expect(await desk.run('-p', 'hello')).toBe(1);
+  expect(desk.out).toBe('! Connect with your Mistral subscription using stp login.\n');
+  expect(desk.prompts).toEqual([]);
+  expect(desk.answer).toBe('');
 });
 
 it('needs a terminal to talk, and refuses what it does not know', async () => {
