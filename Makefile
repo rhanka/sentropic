@@ -692,7 +692,7 @@ lock-markdown-it-direct: ## Bump markdown-it 14.3.0/14.1.1 -> 14.3.2 in root + u
 	@echo "✅ markdown-it 14.3.2 in both locks"
 
 define LOCK_STP_PACKAGE_PINS_SCRIPT
-const fs = require("node:fs");
+import fs from "node:fs";
 const load = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const save = (file, lock) => fs.writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");
 const train = ["cluster-mesh", "llm-mesh", "llm-gateway"];
@@ -718,13 +718,21 @@ for (const slug of train) {
 	entry.resolved = spec.startsWith("file:") ? spec : "https://registry.npmjs.org/" + name + "/-/" + slug + "-" + version + ".tgz";
 	delete entry.integrity;
 }
+const chatCore = lock.packages["node_modules/@sentropic/chat-core"];
+if (!chatCore.integrity) {
+	const response = await fetch("https://registry.npmjs.org/@sentropic%2fchat-core/" + chatCore.version);
+	if (!response.ok) throw new Error("Cannot read the published chat-core pin");
+	const { dist } = await response.json();
+	if (dist?.tarball !== chatCore.resolved || !dist.integrity?.startsWith("sha512-")) throw new Error("Invalid published chat-core pin");
+	chatCore.integrity = dist.integrity;
+}
 save(file, lock);
 endef
 
 .PHONY: lock-stp-package-pins
 lock-stp-package-pins: export LOCK_STP_PACKAGE_PINS = $(LOCK_STP_PACKAGE_PINS_SCRIPT)
 lock-stp-package-pins: ## Sync version-only stp train pins without resolving dependencies
-	@node -e "$$LOCK_STP_PACKAGE_PINS"
+	@node --input-type=module -e "$$LOCK_STP_PACKAGE_PINS"
 
 .PHONY: lock-root
 lock-root: ## Update root package-lock.json using Node container (workspace root)
