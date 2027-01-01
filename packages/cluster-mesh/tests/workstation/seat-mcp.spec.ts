@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream';
 import { it, expect, vi } from 'vitest';
 import { projectAccounts, readAccounts } from '../../src/workstation/seat-usage/read.js';
 import type { Inventory } from '../../src/workstation/seat-usage/model.js';
+import { accountsGrantError } from '../../src/workstation/seat-usage/mcp-tool.js';
 import { runAccounts } from '../../src/workstation/seat-usage/command.js';
 
 function hasStdioDependencies(): boolean {
@@ -62,42 +63,46 @@ it('numbers aliases per tool and reserves generated names against collisions wit
     .toEqual([['claude', 'account 1'], ['muse', 'account 1'], ['muse', 'account 2']]);
 });
 
-it('serves the same projected snapshot through h2a with the local grant and no store writes', async () => {
+it('belongs to cluster-mesh: the h2a server neither lists nor answers the account reader', async () => {
   const home = mkdtempSync(join(tmpdir(), 'seat-h2a-'));
-  const state = join(home, 'sentropic', 'mesh');
-  const uid = process.getuid?.() ?? -1;
   vi.stubEnv('HOME', home);
   vi.stubEnv('XDG_STATE_HOME', home);
   try {
-    const { createMcpServer, isCentralLockFreeRead } = await import('../../src/workstation/local/h2a/runtime/mcp/server.js');
+    const { H2A_CLI_MCP_TOOL_NAMES } = await import('../../src/workstation/local/h2a/mcp.js');
+    const { embeddedTools } = await import('../../src/workstation/local/h2a/runtime/mcp-central-descriptor.js');
+    const { createMcpServer } = await import('../../src/workstation/local/h2a/runtime/mcp/server.js');
     const server = createMcpServer({ root: join(home, 'h2a') });
-    const name = 'cluster_mesh_accounts';
-    const cli = (...args: string[]) => runAccounts(args, { env: process.env, uid, out: () => {}, err: () => {} });
-    expect(server.listTools().find((tool) => tool.name === name)?.inputSchema.additionalProperties).toBe(false);
-    expect(isCentralLockFreeRead(name)).toBe(true);
-    const { isDocumentedUnprefixedToolName } = await import('../../src/workstation/local/h2a/runtime/mcp/host-tools.js');
-    expect(isDocumentedUnprefixedToolName(name)).toBe(true);
-    expect(isDocumentedUnprefixedToolName(`${name}_x`)).toBe(false);
-    expect(await server.callTool(name, {})).toMatchObject({ isError: true });
-    expect(await cli('add', 'muse', 'private seat')).toBe(0);
-    expect(await cli('mcp-access', 'on')).toBe(0);
-    const file = join(state, 'seat-usage.json');
-    const before = readFileSync(file, 'utf8');
-    const reply = await server.callTool(name, {});
-    if (!('content' in reply)) throw new Error('Expected an MCP tool result');
-    const snapshot = JSON.parse(reply.content[0].text);
-    expect(snapshot).toEqual(readAccounts(state, uid, Date.parse(snapshot.asOf), 'mcp'));
-    expect(snapshot.accounts[0].name).toBe('account 1');
-    expect(await server.callTool(name, { extra: true })).toMatchObject({ isError: true });
-    expect(readFileSync(file, 'utf8')).toBe(before);
-    expect(await cli('mcp-access', 'off')).toBe(0);
-    const closed = await server.callTool(name, {});
-    expect(closed).toMatchObject({ isError: true });
-    if (!('content' in closed)) throw new Error('Expected an MCP tool result');
-    expect(closed.content[0].text).toContain('cluster-mesh accounts mcp-access on');
-    expect(closed.content[0].text).not.toContain('private seat');
+    const names = [...H2A_CLI_MCP_TOOL_NAMES, ...embeddedTools.map((tool: { name: string }) => tool.name),
+      ...server.listTools().map((tool) => tool.name)];
+    expect(names).toContain('h2a_send');
+    expect(names.filter((name) => name.includes('accounts'))).toEqual([]);
+    expect(await runAccounts(['mcp-access', 'on'], { env: process.env, uid: process.getuid?.() ?? -1, out: () => {}, err: () => {} })).toBe(0);
+    const answer = await Promise.resolve().then(() => server.callTool('cluster_mesh_accounts', {})).catch(String);
+    expect(JSON.stringify(answer)).not.toContain('asOf');
   } finally {
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it('opens the projected snapshot to sessions only with the local grant and never writes on a read', async () => {
+  const state = mkdtempSync(join(tmpdir(), 'seat-grant-'));
+  const uid = process.getuid?.() ?? -1;
+  const env = { ...process.env, HOME: state, XDG_STATE_HOME: state };
+  const cli = (...args: string[]) => runAccounts(args, { env, uid, out: () => {}, err: () => {} });
+  const dir = join(state, 'sentropic', 'mesh');
+  const read = () => readAccounts(dir, uid, Date.now(), 'mcp');
+  try {
+    expect(await cli('add', 'muse', 'private seat')).toBe(0);
+    expect(read()).toBeNull();
+    expect(accountsGrantError.message).toContain('cluster-mesh accounts mcp-access on');
+    expect(await cli('mcp-access', 'on')).toBe(0);
+    const before = readFileSync(join(dir, 'seat-usage.json'), 'utf8');
+    expect(read()?.accounts[0].name).toBe('account 1');
+    expect(readFileSync(join(dir, 'seat-usage.json'), 'utf8')).toBe(before);
+    expect(await cli('mcp-access', 'off')).toBe(0);
+    expect(read()).toBeNull();
+  } finally {
+    rmSync(state, { recursive: true, force: true });
   }
 });
