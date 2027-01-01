@@ -358,7 +358,7 @@ test('late credential and profile checks precede pools, failed mounting rolls ba
   const failure = { ...config, get uiDistDir(): string { throw Error('mount failed'); } };
   assert.throws(() => createRemoteService(failure, { runtime: meshRuntime(), readCredential: liveCredential }), /mount failed/);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(ended.mock.callCount(), 7);
+  assert.equal(ended.mock.callCount(), 8);
   assert.equal(sockets.mock.callCount(), 2);
 });
 

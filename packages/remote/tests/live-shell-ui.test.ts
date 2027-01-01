@@ -699,6 +699,62 @@ test('should keep session mounted on failed Sign out and return to sign-in only 
   assert.deepEqual(fixture.redirects, ['/auth/login']);
   assert.equal(fixture.sockets[0].closed, true);
 });
+test('should go to the sign-in when Sign out finds the session already over', async (t) => {
+  const fixture = desktopFixture();
+  const fetchImpl = (async (input: URL | RequestInfo) => String(input) === '/auth/session'
+    ? Response.json(sessionOk) : new Response(null, { status: 401 })) as typeof fetch;
+  const shell = await bootstrapRemoteShell(fixture.root, {
+    fetchImpl, connect: fixture.connect, terminal: fixture.terminal,
+  });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+  button(fixture.root, 'Sign out').click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
+});
+test('should follow a 401 session check to sign-in after a failed Sign out', async (t) => {
+  const fixture = desktopFixture();
+  let sessionStatus = 200;
+  let logoutStarted = false;
+  let releaseLogout!: () => void;
+  const logoutGate = new Promise<void>((resolve) => { releaseLogout = resolve; });
+  const fetchImpl = (async (input: URL | RequestInfo) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === '/auth/session') {
+      return new Response(sessionStatus === 200 ? JSON.stringify(sessionOk) : null, {
+        status: sessionStatus, headers: { 'content-type': 'application/json' },
+      });
+    }
+    assert.equal(url, '/auth/logout');
+    logoutStarted = true;
+    await logoutGate;
+    return new Response(null, { status: 503 });
+  }) as typeof fetch;
+  const shell = await bootstrapRemoteShell(fixture.root, {
+    fetchImpl, connect: fixture.connect, terminal: fixture.terminal,
+    schedule() { return () => {}; },
+  });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+
+  // While sign-out is running, a 401 probe does not leave the page.
+  button(fixture.root, 'Sign out').click();
+  await settleProbe();
+  assert.equal(logoutStarted, true);
+  sessionStatus = 401;
+  fixture.sockets[0].handlers.close({ code: 4401 });
+  await settleProbe();
+  assert.deepEqual(fixture.redirects, []);
+
+  // After sign-out fails, a fresh 401 probe leads to the sign-in page.
+  releaseLogout();
+  await settleProbe();
+  assert.deepEqual(fixture.redirects, []);
+  button(fixture.root, 'Reconnect').click();
+  fixture.sockets[1].handlers.close({ code: 4401 });
+  await settleProbe();
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
+});
 test('should drive split-pane visibility from matchMedia(min-width: 48rem) rather than innerWidth', async (t) => {
   const fixture = browserFixture();
   fixture.window.happyDOM.setInnerWidth(800);

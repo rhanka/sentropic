@@ -55,11 +55,11 @@ test('every PostgreSQL file runs exactly once across the two CI shards', () => {
   assert.deepEqual(shards.sort(), full.sort());
   assert.ok(makefile.includes('REMOTE_DB_TESTS := $(REMOTE_DB_migration) $(REMOTE_DB_heartbeat)'));
   assert.ok(makefile.includes('test-remote-db: check-env $(if $(filter heartbeat,$(REMOTE_DB_SHARD)),,test-remote-copy)'));
-  for (const [shard, count] of [['migration', 97], ['heartbeat', 47]]) {
+  for (const [shard, count] of [['migration', 105], ['heartbeat', 47]]) {
     assert.ok(makefile.includes('ifeq ($(REMOTE_DB_SHARD),' + shard + ')\n'
       + 'REMOTE_DB_TESTS := $(REMOTE_DB_' + shard + ')\nREMOTE_DB_EXPECTED_PASS := ' + count + '\n'));
   }
-  assert.ok(makefile.includes('REMOTE_DB_EXPECTED_PASS := 144\n'));
+  assert.ok(makefile.includes('REMOTE_DB_EXPECTED_PASS := 152\n'));
   assert.ok(makefile.includes('REMOTE_COPY_EXPECTED_PASS := 41\n'));
 });
 

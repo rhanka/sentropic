@@ -329,6 +329,8 @@ function mountRemoteShell(
 
   let disposed = false;
   let signedOut = false;
+  // The connection on which a sign-out failed: a refusal there comes from that attempt, and the page stays for a retry.
+  let logoutFailedOn: number | undefined;
   let probeSeq = 0;
   let probeAnswered = 0;
   let authReprobeCancel: (() => void) | undefined;
@@ -370,6 +372,8 @@ function mountRemoteShell(
     void probeSession(fetchFn).then(async (probe) => {
       if (disposed || signedOut) return;
       if (probe.kind === 'unauthenticated') {
+        // Logout can close the socket and reject this cookie before persisting revocation: the page then stays for a retry.
+        if (signOutBusy || logoutFailedOn === links) return;
         const clearing = keptDrafts ? keptDrafts.markUnauthorized() : kept.clearCopies();
         remote?.clearDrafts();
         await clearing;

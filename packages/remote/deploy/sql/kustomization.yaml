@@ -23,3 +23,4 @@ configMapGenerator:
       - audit-schema.sql
       - enrollment.sql
       - identity-tenancy.sql
+      - session-revocations.sql
