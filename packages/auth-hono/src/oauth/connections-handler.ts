@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 
 import { withAssistantUi } from './assistant-authorization.js';
 import { oauthJsonError } from './http-utils.js';
@@ -17,6 +18,11 @@ export interface OAuthConnectionsStore {
   list(userId: string): Promise<OAuthConnection[]>;
   cut(userId: string, key: OAuthConnectionKey): Promise<void>;
 }
+
+export const connectionBodyLimit = bodyLimit({
+  maxSize: 4096,
+  onError: (c) => oauthJsonError(c, 413, 'invalid_request', 'A connection request holds at most 4096 bytes.'),
+});
 
 export const connectionHandler = (options: CreateOAuthRouterOptions, store: OAuthConnectionsStore, cut: boolean) =>
   async (c: Context): Promise<Response> => {

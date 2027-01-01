@@ -16,7 +16,7 @@ export const appendParams = (
 
 export const oauthJsonError = (
   c: Context,
-  status: 400 | 401 | 403 | 503,
+  status: 400 | 401 | 403 | 413 | 503,
   code: string,
   message: string
 ): Response => {

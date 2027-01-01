@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { connectionHandler, type OAuthConnectionsStore } from '../src/oauth/connections-handler.js';
+import { connectionBodyLimit, connectionHandler, type OAuthConnectionsStore } from '../src/oauth/connections-handler.js';
 import type { CreateOAuthRouterOptions } from '../src/oauth/router.js';
 
 const origin = 'https://idp.example';
@@ -36,8 +36,8 @@ const listen = async () => {
   const store = { list: vi.fn(async () => [connection]), cut: vi.fn(async () => undefined) } satisfies OAuthConnectionsStore;
   const options = { ports, consentUrl: `${origin}/auth/oauth/consent` } as unknown as CreateOAuthRouterOptions;
   const app = new Hono()
-    .post('/connections', connectionHandler(options, store, false))
-    .post('/connections/cut', connectionHandler(options, store, true));
+    .post('/connections', connectionBodyLimit, connectionHandler(options, store, false))
+    .post('/connections/cut', connectionBodyLimit, connectionHandler(options, store, true));
   const server = createServer(async (incoming, outgoing) => {
     const response = await app.fetch(new Request(`http://idp.internal${incoming.url}`, {
       method: 'POST', headers: incoming.headers as Record<string, string>,
@@ -86,6 +86,17 @@ describe('OAuth connections over a Node server', () => {
     await refused(await post('/connections/cut', JSON.stringify({ ...key, all: true })), rule);
     await refused(await post('/connections/cut', JSON.stringify({ ...key, resource: 1 })), rule);
     expect(store.cut).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a request above 4096 bytes on both routes', async () => {
+    const { post, store } = await listen();
+    for (const path of ['/connections', '/connections/cut']) {
+      const response = await post(path, JSON.stringify({ ...key, client: 'x'.repeat(5000) }));
+      expect(response.status).toBe(413);
+      expect(await response.json()).toMatchObject({ error_description: 'A connection request holds at most 4096 bytes.' });
+    }
+    expect(store.list).not.toHaveBeenCalled();
+    expect(store.cut).not.toHaveBeenCalled();
   });
 
   it('refuses another site and a visitor without a session', async () => {
