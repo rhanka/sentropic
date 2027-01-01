@@ -155,3 +155,40 @@ it.each([
   expect(terminal.did.filter(action => action === 'remove Mistral key')).toHaveLength(Number(confirmed));
   expect(terminal.out.includes('Mistral disconnected.')).toBe(confirmed);
 });
+
+it.each([
+  ['English', {}, 'The Mistral connection is saved, but already expired. Use /login to reconnect.', 'Mistral subscription connected.'],
+  ['French', { LANG: 'fr_CA' }, 'La connexion à Mistral est enregistrée, mais déjà expirée. Relancez /login.', 'Abonnement Mistral connecté.'],
+] as const)('warns in %s when a saved subscription key is already expired', async (_language, env, expected, connected) => {
+  const terminal = desk = createDesk();
+  const expiredAt = '2000-01-01T00:00:00.000Z';
+  const importKey = vi.fn(async () => {});
+  server = createServer((request, response) => {
+    const path = request.url ?? '';
+    const json = (body: object) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    if (path === SIGN_IN) {
+      return json({ process_id: 'fake', sign_in_url: BROWSER, poll_url: `https://console.mistral.ai${SIGN_IN}/fake/poll`,
+        expires_at: new Date(Date.now() + 60_000).toISOString() });
+    }
+    if (path.endsWith('/poll')) return json({ status: 'completed', exchange_token: TOKEN });
+    if (path.endsWith('/exchange')) return json({ api_key: KEY, expires_at: expiredAt });
+    if (path === '/v1/models') return json({ data: [] });
+    return response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Fake Mistral server did not listen');
+  vi.stubGlobal('fetch', ((url, init) => {
+    const target = new URL(String(url));
+    return nativeFetch(`http://127.0.0.1:${address.port}${target.pathname}`, init);
+  }) satisfies typeof fetch);
+  const models = createModels({ folder: terminal.folder, stateDir: terminal.stateDir, idleMs: 0, gateway: {
+    importKey, accounts: async () => [], removeKey: async () => {}, ensure: async () => ({ endpoint: '', token: '' }), stop: async () => {},
+  } });
+  terminal.parts = { env, models };
+  expect(await terminal.run('login')).toBe(1);
+  expect(importKey).toHaveBeenCalledWith(KEY, expect.any(AbortSignal), expiredAt);
+  expect(terminal.out).toContain(expected);
+  expect(terminal.out).not.toContain(connected);
+});

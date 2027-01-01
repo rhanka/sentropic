@@ -21,6 +21,7 @@ export function connectionText(env = process.env) {
   return {
     open: (seconds: number) => text(`Open this address within ${seconds}s. Ctrl-C cancels sign-in.`, `Ouvrez cette adresse dans les ${seconds} s. Ctrl-C annule la connexion.`),
     saved: text('Mistral subscription connected.', 'Abonnement Mistral connecté.'), cancelled: text('Mistral sign-in cancelled.', 'Connexion à Mistral annulée.'),
+    savedExpired: text('The Mistral connection is saved, but already expired. Use /login to reconnect.', 'La connexion à Mistral est enregistrée, mais déjà expirée. Relancez /login.'),
     expired: text('The Mistral connection expired. Use /login to reconnect.', 'La connexion à Mistral a expiré. Relancez /login.'),
     refused: text('Mistral refused the connection. Use /login to reconnect.', 'Mistral a refusé la connexion. Relancez /login.'),
     network: text('Network connection lost.', 'Connexion réseau perdue.'), keyRefused: text('Mistral did not accept the key.', 'Mistral a refusé la clé.'),

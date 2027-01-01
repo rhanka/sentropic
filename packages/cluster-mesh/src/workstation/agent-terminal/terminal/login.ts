@@ -35,6 +35,10 @@ export async function login({ keyboard, screen, models, env }: ChoosingParts): P
     signal.throwIfAborted();
     if (!credential?.accessToken) throw new Error();
     await models.importKey(credential.accessToken, signal, credential.expiresAt);
+    if (Date.parse(credential.expiresAt ?? '') <= Date.now()) {
+      screen.line('warning', words.savedExpired);
+      return false;
+    }
     screen.line('notice', words.saved);
     return true;
   } catch (error) {
