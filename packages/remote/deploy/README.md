@@ -212,6 +212,13 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
   an auth-hono artifact that uses `ON CONFLICT DO NOTHING` for revocations.
   Run one Remote instance until already-open connections are rechecked
   across instances.
+- The shared instance renders this same Job and the same five files
+  (`apps/instance/deploy/migration.mjs`). Its Remote module opens the store
+  from `REMOTE_DB_URL`, like Remote alone.
+- Without the table the server starts. An owner cookie opens only the page,
+  sign-out and the emergency stop. Data routes answer 503 until the migration
+  is applied, then serve without a restart. An image without the store ignores
+  the table.
 - `REMOTE_AUDIT_DB_URL` is the DSN of `remote_audit_writer`, the INSERT-only role on
   `audit.events`. The application DSN is not a substitute: `remote_app` cannot
   append, so startup stays refused and the Job fails.

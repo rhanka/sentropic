@@ -373,3 +373,29 @@ test('two instances on one database: the peer refuses the cookie once the first 
   assert.equal(await socketStatus(second.publicPort, headers), 401,
     'the peer refuses new WebSockets after the peer sign-out');
 });
+
+test('without the table the server starts with data closed, then serves once the table arrives', { skip }, async (t) => {
+  const database = { app: witness.urlFor(app), writer: witness.urlFor(writer) };
+  const restore = () => witness.inspect((client) =>
+    client.query('alter table if exists remote.revocations_absent rename to site_session_revocations'));
+  await witness.inspect((client) =>
+    client.query('alter table remote.site_session_revocations rename to revocations_absent'));
+  try {
+    const live = await liveRuntime(t, uiEnv, database);
+    assert.equal((await live.request('/')).status, 200, 'the page opens');
+    const unverified = await live.request('/auth/session');
+    assert.equal(unverified.status, 200);
+    assert.equal((await unverified.json()).verified, false);
+    assert.equal((await live.request('/api/v1/chat/sessions/s1/bootstrap')).status, 503);
+    assert.equal(await probeSocket(live.publicPort, live.headers(), Date.now() + 2_500), 503);
+
+    await restore();
+    const verified = await live.request('/auth/session');
+    assert.equal(verified.status, 200);
+    assert.equal(Object.hasOwn(await verified.json(), 'verified'), false, 'the same process verifies the session');
+    assert.equal(await socketStatus(live.publicPort, live.headers()), 101);
+    assert.equal((await live.request('/auth/logout', { method: 'POST' })).status, 303);
+  } finally {
+    await restore();
+  }
+});

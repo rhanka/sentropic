@@ -68,6 +68,10 @@ test('an unverified owner can load the static shell but all other Remote routes 
       assert.equal((await live.request(path, { method })).status, 503, method + ' ' + path);
     }
   }
+  const phone = await live.request('/api/v1/phone', { method: 'POST' });
+  assert.deepEqual([phone.status, await phone.json()], [503, { code: 'unavailable' }]);
+  const answers = await live.request('/api/v1/chat/sessions/s1/answers', { method: 'POST' });
+  assert.deepEqual([answers.status, await answers.json()], [503, { reason: 'unavailable' }]);
   const browser = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
   t.after(() => browser.terminate());
   await assert.rejects(once(browser, 'open'), /503/u);

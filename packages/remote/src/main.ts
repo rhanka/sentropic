@@ -895,6 +895,8 @@ function composeRemote<T extends BrokerHost>(
       if (method === 'POST' && /^\/api\/v1\/chat\/sessions\/[^/]+\/answers$/.test(path)) {
         return context.json({ reason: 'unavailable' }, 503, headers);
       }
+      // The phone panel reads the code: this request never left the site.
+      if (method === 'POST' && path === '/api/v1/phone') return context.json({ code: 'unavailable' }, 503, headers);
       return new Response(null, { status: 503, headers });
     }
     return next();
