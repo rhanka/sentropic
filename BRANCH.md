@@ -67,10 +67,10 @@ Keep submitted Pages comments on the installed device until the server confirms 
   - [x] Refuse `/api/comments/**` requests carrying a mismatched `x-pages-person` header before any write in `packages/pages/server/router.ts` and `packages/pages/server/comments/comments.ts`.
   - [x] Add `packages/pages/tests/comments-person-header.test.ts`.
 
-- [ ] **Lot 2 — Shared kept storage module**
-  - [ ] Create `packages/site-header/src/kept.ts` and export `./kept` in `packages/site-header/package.json`.
-  - [ ] Implement installed-mode guard, transactional generation guard, clock rollback and session end checks, `BroadcastChannel` notifications, IndexedDB and memory backends, and offline sign-out mark helpers.
-  - [ ] Add `packages/pages/tests/kept.test.ts`.
+- [x] **Lot 2 — Shared kept storage module**
+  - [x] Create `packages/site-header/src/kept.ts` and export `./kept` in `packages/site-header/package.json`.
+  - [x] Implement installed-mode guard, transactional generation guard, clock rollback and session end checks, `BroadcastChannel` notifications, IndexedDB and memory backends, and offline sign-out mark helpers.
+  - [x] Add `packages/pages/tests/kept.test.ts`.
 
 - [ ] **Lot 3 — Pages comment outbox and reader comments client**
   - [ ] Update `packages/pages/shell/svelte/src/api.ts` with `person`, `sessionEndsAt`, and logout request helper.
