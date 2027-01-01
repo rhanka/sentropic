@@ -120,8 +120,9 @@ it('revokes the grants of a removed entry', async () => {
   const revoked = await db.select().from(revokedTokens).where(eq(revokedTokens.clientId, clientId));
   expect(revoked.map((row) => row.userId)).toEqual([userId, userId]);
   expect(revoked.map((row) => row.jti)).toContain(jti);
+  // The client table revokes each refresh family itself when its row is narrowed, with its own reason.
   expect(await db.select().from(oauthRefreshTokens).where(eq(oauthRefreshTokens.clientId, clientId)))
-    .toMatchObject([{ revokedAt: expect.any(Date), revokedReason: 'client_withdrawn' }]);
+    .toMatchObject([{ revokedAt: expect.any(Date), revokedReason: 'policy_denied' }]);
   for (const table of [oauthTokens, oauthConsents]) {
     expect(await db.select().from(table).where(eq(table.clientId, clientId))).toEqual([]);
   }
