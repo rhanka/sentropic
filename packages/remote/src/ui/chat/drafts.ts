@@ -148,6 +148,144 @@ export function draftInput() {
   };
 }
 
+const defaultSchedule = (delayMs: number, run: () => void) => {
+  const timer = setTimeout(run, delayMs);
+  (timer as { unref?: () => void }).unref?.();
+  return () => clearTimeout(timer);
+};
+export interface KeptDraftsOptions {
+  readonly kept: KeptStore;
+  readonly now?: () => number;
+  readonly schedule?: (delayMs: number, callback: () => void) => () => void;
+  readonly windowId?: string;
+  readonly onExternalChange?: () => void;
+}
+/** Persists prepared Remote conversation texts in the shared kept store, per session digest. */
+export function createKeptDrafts(options: KeptDraftsOptions) {
+  const { kept } = options;
+  const now = options.now ?? Date.now;
+  const schedule = options.schedule ?? defaultSchedule;
+  const windowId = options.windowId ?? (globalThis.crypto?.randomUUID?.() ?? String(Math.random()));
+  let guard: KeptGuard | null = null;
+  let hidden = false;
+  const records = new Map<string, KeptMessageRecord>();
+  const dirty = new Map<string, { text: string; title: string; updatedAt: number; cancel?: () => void }>();
+  const isActive = () => kept.isInstalled() && guard !== null && !hidden && !kept.needsErase();
+  const acceptWrite = (updatedAt: number) => (existing: KeptMessageRecord | undefined) =>
+    !existing || existing.updatedAt < updatedAt || (existing.updatedAt === updatedAt && existing.windowId === windowId);
+  const clearDirty = () => { for (const item of dirty.values()) item.cancel?.(); dirty.clear(); };
+  const dropLocal = (hide: boolean) => { clearDirty(); records.clear(); guard = null; hidden = hide; };
+  const cancelDirty = (digest: string) => { dirty.get(digest)?.cancel?.(); dirty.delete(digest); };
+
+  const writeRecord = async (record: KeptMessageRecord, current: KeptGuard): Promise<boolean> => {
+    if (utf8.encode(record.text).length > REMOTE_DRAFT_MAX_BYTES) return false;
+    const res = await kept.putText(REMOTE_DRAFT_PREFIX + record.digest, record, current, REMOTE_DRAFT_MAX_SESSIONS, acceptWrite(record.updatedAt));
+    if (res !== 'written') return false;
+    records.set(record.digest, record);
+    kept.notifyTextsChanged(current.generation);
+    return true;
+  };
+  const dropRecord = async (digest: string, current: KeptGuard, updatedAt?: number): Promise<boolean> => {
+    const existing = records.get(digest);
+    if (!existing || updatedAt === undefined || existing.updatedAt <= updatedAt) records.delete(digest);
+    const deleted = await kept.deleteText<KeptMessageRecord>(
+      REMOTE_DRAFT_PREFIX + digest, current, updatedAt === undefined ? undefined : acceptWrite(updatedAt),
+    );
+    if (deleted) kept.notifyTextsChanged(current.generation);
+    return deleted;
+  };
+  async function refresh() {
+    const current = guard;
+    if (!current || !kept.isInstalled() || hidden) return;
+    const entries = await kept.listTexts<KeptMessageRecord>(current);
+    if (guard !== current || hidden) return;
+    const t = now();
+    records.clear();
+    for (const { key, value } of entries) {
+      if (!key.startsWith(REMOTE_DRAFT_PREFIX) || !value || typeof value.digest !== 'string' || typeof value.text !== 'string') continue;
+      if (t - value.updatedAt >= REMOTE_DRAFT_EXPIRE_MS) { void kept.deleteText(key, current); continue; }
+      records.set(value.digest, value);
+    }
+  }
+  async function flushOne(digest: string): Promise<boolean> {
+    const pending = dirty.get(digest);
+    if (!pending) return false;
+    cancelDirty(digest);
+    if (!isActive()) return false;
+    if (!pending.text.trim()) return dropRecord(digest, guard!, pending.updatedAt);
+    return writeRecord({ digest, text: pending.text, title: pending.title, updatedAt: pending.updatedAt, state: 'draft', windowId }, guard!);
+  }
+  const stopListening = kept.onChange((event) => {
+    if (event.type === 'erased' || (event.type === 'person-changed' && event.person !== guard?.person)) {
+      dropLocal(true);
+      options.onExternalChange?.();
+    } else if (event.type === 'texts-changed' && isActive()) {
+      void refresh().then(() => options.onExternalChange?.());
+    }
+  });
+  return {
+    isActive,
+    get: (digest: string) => (hidden ? undefined : records.get(digest)),
+    list: () => (hidden ? [] : [...records.values()]),
+    hasWaiting: () => !hidden && (records.size > 0 || [...dirty.values()].some((item) => item.text.trim().length > 0)),
+    async sync(person: string, sessionEndsAt?: number) {
+      clearDirty(); records.clear();
+      if (!kept.isInstalled()) { guard = null; hidden = false; return null; }
+      const synced = await kept.syncOwner({ person, sessionEndsAt });
+      if (!synced) { guard = null; hidden = false; return null; }
+      guard = { person, generation: synced.generation };
+      hidden = synced.expired;
+      if (!hidden) await refresh();
+      return synced;
+    },
+    async checkState() {
+      const current = guard;
+      if (!kept.isInstalled() || !current) return;
+      const state = await kept.checkState();
+      if (guard !== current) return;
+      if (!state?.owner || state.owner.person !== current.person) { dropLocal(true); options.onExternalChange?.(); return; }
+      if (state.owner.generation !== current.generation) {
+        guard = { person: current.person, generation: state.owner.generation };
+        hidden = state.expired;
+        if (!hidden) await refresh(); else { clearDirty(); records.clear(); }
+        options.onExternalChange?.();
+      } else if (state.expired) { clearDirty(); records.clear(); hidden = true; options.onExternalChange?.(); }
+    },
+    scheduleEdit(digest: string, text: string, title: string) {
+      if (!isActive()) return;
+      cancelDirty(digest);
+      const entry: { text: string; title: string; updatedAt: number; cancel?: () => void } = { text, title, updatedAt: now() };
+      entry.cancel = schedule(REMOTE_DRAFT_DEBOUNCE_MS, () => { void flushOne(digest); });
+      dirty.set(digest, entry);
+    },
+    flushAll: async () => { await Promise.all([...dirty.keys()].map(flushOne)); },
+    markLeft(digest: string, text: string, title: string, afterKey?: string, wasEmpty?: boolean): Promise<boolean> | undefined {
+      if (!isActive() || !text.trim() || utf8.encode(text).length > REMOTE_DRAFT_MAX_BYTES) return undefined;
+      cancelDirty(digest);
+      const current = guard!, leftAt = now();
+      return (async () => {
+        const afterDigest = afterKey ? await messageKeyDigest(afterKey) : undefined;
+        return writeRecord({
+          digest, text, title, updatedAt: leftAt, state: 'left', leftAt,
+          ...(afterDigest ? { afterDigest } : {}), ...(wasEmpty ? { wasEmpty: true } : {}), windowId,
+        }, current);
+      })();
+    },
+    settle(digest: string, outcome: 'applied' | 'refused' | 'cleared', remainingText: string, title: string) {
+      cancelDirty(digest);
+      if (!isActive()) return;
+      const current = guard!, updatedAt = now();
+      if (outcome === 'cleared' || !remainingText.trim()) void dropRecord(digest, current, updatedAt);
+      else void writeRecord({ digest, text: remainingText, title, updatedAt, state: 'draft', windowId }, current);
+    },
+    remove(digest: string) { cancelDirty(digest); records.delete(digest); if (isActive()) void dropRecord(digest, guard!); },
+    async markUnauthorized() { if (!kept.isInstalled()) return; clearDirty(); records.clear(); hidden = true; await kept.clearCopies(); },
+    clearLocal: () => dropLocal(false),
+    dispose() { clearDirty(); stopListening(); },
+  };
+}
+export type KeptDrafts = ReturnType<typeof createKeptDrafts>;
+
 /**
  * `lose` receives a text whose session closed: it is for no other one, and it stays with the person.
  * The texts that were not sent, for each session: leaving one for another, or for the list, loses none.
