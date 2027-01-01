@@ -131,9 +131,13 @@ Before the installation, on each tier:
 Install in this order, in preproduction first:
 
 1. Release the sign-in service with its variable. It writes the client before it listens.
-2. Release the site with its option. Check that `GET /enrolment/v1/profile` answers 200 with the
+2. If the running image has no sign-out store, replace `REMOTE_SESSION_KEY` and leave the previous-key
+   slot unset, as [Session invalidation](ROLLBACK-r4.md#session-invalidation) requires. Everybody signs
+   in again. The key is 32 random bytes in canonical base64: in another form the site does not start. Then
+   release the site with its option.
+   Check that `GET /enrolment/v1/profile` answers 200 with the
    expected `oauthClientId`, `audience` and `issuer`.
-3. Publish cluster-mesh 0.62.0 or later, then run `cluster-mesh cluster enroll --site <https-origin>`
+3. Once cluster-mesh 0.62.0 or later is on npm (CI publishes it when its version reaches `main`), run `cluster-mesh cluster enroll --site <https-origin>`
    (no option for production). Before it shows an address, the command asks the sign-in service
    whether it accepts this client and resource, and names both if it does not.
 
@@ -146,7 +150,8 @@ To go back, use the reverse order:
 1. Remove `REMOTE_WORKSTATION_CLIENT_ID` and release the site. The profile answers 404 again.
 2. Set `OAUTH_WORKSTATION_CLIENTS_JSON` to `[]` and release the sign-in service. It disables the
    client and revokes its grants. An access already given lasts until its own end.
-3. Only then return to earlier images if needed. An earlier sign-in image does not read the variable,
+3. Only then return to earlier images if needed. If the earlier image has no sign-out store, replace
+   `REMOTE_SESSION_KEY` again in the same step. An earlier sign-in image does not read the variable,
    so the row stays as step 2 left it.
 
 Another issuer must register the client as follows:
@@ -165,9 +170,10 @@ binding or trust a pin obtained from the profile download itself.
 
 ## Image
 
-CI no longer builds or publishes the Remote or Joint image. Production keeps
-running previously published digests. No new fix for Pages or Remote can be
-published until the generic cluster-mesh image exists.
+The Remote site, Pages and the sign-in service run one server image, `ghcr.io/rhanka/sentropic-api`.
+CI builds, tests and publishes it on `main`; deployments name its digest. CI no longer builds a
+separate Remote or Joint image. The lines below describe the former separate image, which a site
+may still run until its next release.
 
 - Repository: `ghcr.io/rhanka/sentropic-apps-remote`, deployed by digest only.
 - Build base: `ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd`.
