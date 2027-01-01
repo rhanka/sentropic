@@ -35,8 +35,8 @@ const EXPECTED_EXPORTS = [
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.57.1 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.57.1');
+  it('declares version 0.58.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.58.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
@@ -53,7 +53,7 @@ describe('cluster-mesh workstation package surface', () => {
   });
 
   it('publishes the command of the local service with its unit, its plugin and its guide', () => {
-    expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/local/cli.js');
+    expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/cli.js');
     expect(manifest.files).toEqual(expect.arrayContaining(['assets/local', 'assets/memory-host', 'docs/memory-workstation.md']));
   });
 
