@@ -29,18 +29,18 @@ interface Options extends ChatRouteAuthority {
   submit(command: CommandRequest): Promise<Reply>;
 }
 const maxBody = 16_384;
-async function readBody(request: Request): Promise<unknown> {
-  if (Number(request.headers.get('content-length')) > maxBody) return;
+export async function readBody(request: Request, limit = maxBody, compact = false): Promise<unknown> {
+  if (Number(request.headers.get('content-length')) > limit) return;
   const reader = request.body?.getReader();
   if (!reader) return null;
-  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: compact });
   let text = '';
   let bytes = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return JSON.parse(text + decoder.decode());
-      if ((bytes += value.byteLength) > maxBody) return;
+      if (done) { text += decoder.decode(); const body: unknown = JSON.parse(text); return compact && JSON.stringify(body) !== text ? null : body; }
+      if ((bytes += value.byteLength) > limit) return;
       text += decoder.decode(value, { stream: true });
     }
   } catch {
@@ -58,10 +58,14 @@ export function numberHeader(headers: Headers, name: string) {
 /** `messages` and `answers` name their session; the older approvals address names none. */
 type Route = { readonly sid: string; readonly answers?: true } | { readonly sid?: undefined; readonly older: true };
 
+export function sameOrigin(headers: Headers, origin: string) {
+  const site = headers.get('sec-fetch-site');
+  return headers.get('origin') === origin && (site === null || site === 'same-origin');
+}
+
 export async function authorizeChatRequest(options: ChatRouteAuthority, request: Request, sid?: string) {
   const { headers } = request;
-  const site = headers.get('sec-fetch-site');
-  if (headers.get('origin') !== options.origin || (site !== null && site !== 'same-origin')) return refuse(403, 'origin');
+  if (!sameOrigin(headers, options.origin)) return refuse(403, 'origin');
   const session = await options.verifyOwnerSession(request);
   if (!session) return refuse(401, 'signed-out');
   const ref = headers.get('X-Remote-View');
