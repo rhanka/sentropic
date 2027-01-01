@@ -15,7 +15,8 @@
 
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { automaticStartEnabled, cancelAutomaticStart, readActiveRemoteEnrolment } from "../../../remote-setting.js";
+import { automaticStartEnabled, cancelAutomaticStart } from "../../../remote-setting.js";
+import { readActiveRemoteEnrolment } from "../../../remote-enrolment.js";
 import { loadNodeKey, resolveNodeKeyDir } from "./node-key.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
