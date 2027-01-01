@@ -194,7 +194,7 @@ test('should keep every selected scan, matrix member and UI child in the final v
   const expected = workflowExpected(workflow, context);
   const good = expected.filter(row => row.selected).map(row => ({ job: row.job, conclusion: 'success' }));
   assert.equal(evaluateExpected({ expected, executed: good }).ok, true);
-  for (const [id, count] of [['test-api-unit-integration', 28], ['api-static', 4], ['validate-cluster-mesh', 10]]) {
+  for (const [id, count] of [['test-api-unit-integration', 28], ['api-static', 4], ['validate-cluster-mesh', 11]]) {
     assert.equal(good.filter(row => row.job.startsWith(id + ' (')).length, count);
     for (const join of ['ci-gate', 'ci-capacity-receipts']) assert.ok(workflow.jobs[join].needs.includes(id));
   }

@@ -677,7 +677,7 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       const composer = conversation.locator('.compose');
       const input = composer.getByRole('textbox');
       const send = composer.getByRole('button', { name: messages['chat.send'][lang], exact: true });
-      assert.equal(await composer.getByRole('button').count(), 1);
+      assert.equal(await composer.getByRole('button').count(), 2);
       assert.equal(await composer.getByRole('status').count(), 0);
       assert.equal(await composer.getByText('Opus 4.6', { exact: true }).count(), 1);
       assert.equal(await composer.getByText(lang === 'fr' ? 'Inconnu' : 'Unknown', { exact: true }).count(), 0);

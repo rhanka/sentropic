@@ -11,6 +11,7 @@ export type {
   ResolvedProviderMetadata,
   StartEnrollmentInput,
 } from './contracts.js';
+export { MistralVibeEnrollmentProvider } from './mistral-vibe.js';
 export { CloudCodeEnrollmentProvider } from './cloud-code.js';
 export type { CloudCodeEnrollmentOptions } from './cloud-code.js';
 export type { AgyApplicationTuple, AgySeatPersistence, AgySeatProjectionInput } from './agy-cli-import.js';

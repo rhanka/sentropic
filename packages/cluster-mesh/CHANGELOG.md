@@ -9,6 +9,16 @@
 - `h2a remote status` shows the version, the start time and the site of the agent, and how many shares came back.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.60.
 
+## 0.59.0
+
+- The `stp` workstation host launches from h2a. It uses a private llm-gateway
+  service with a Mistral API key and exact model, account and route grants.
+  The terminal still requires `@sentropic/chat-core` 0.3.7 or newer in the
+  0.3 series. Earlier journals can continue on a supported model.
+- The bash tool runs offline in a fresh memory overlay for each call. In a pane
+  that may act, exit zero saves up to 32 checked changes to the folder. The Git
+  tool and caged reviewer remain available.
+
 ## 0.58.0
 
 - The workstation `accounts` command records declared subscription usage by account and window. Local MCP clients can read the roster after the owner grants access.

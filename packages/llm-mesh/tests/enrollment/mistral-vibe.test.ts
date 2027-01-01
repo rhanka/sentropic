@@ -104,7 +104,7 @@ describe('MistralVibeEnrollmentProvider', () => {
     });
     const deniedSession = await denied.start(startInput);
     await expect(denied.pollForCompletion(deniedSession.enrollmentId, 3))
-      .rejects.toThrow(/denied: user declined/);
+      .rejects.toThrow(/^Mistral Vibe sign-in denied$/);
 
     const expired = new MistralVibeEnrollmentProvider({
       fetchFn: (async (url: unknown) => String(url).endsWith('/poll')

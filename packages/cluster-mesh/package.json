@@ -51,6 +51,10 @@
       "types": "./ui/auth-flow.ts",
       "import": "./ui/auth-flow.ts"
     },
+    "./ui/speech": {
+      "types": "./ui/speech.ts",
+      "import": "./ui/speech.ts"
+    },
     "./ui/LoginScreen.svelte": {
       "types": "./ui/LoginScreen.svelte.d.ts",
       "svelte": "./ui/LoginScreen.svelte",
@@ -332,6 +336,14 @@
     "./trunk": {
       "types": "./dist/trunk/index.d.ts",
       "import": "./dist/trunk/index.js"
+    },
+    "./workstation/agent-terminal": {
+      "types": "./dist/workstation/agent-terminal/index.d.ts",
+      "import": "./dist/workstation/agent-terminal/index.js"
+    },
+    "./workstation/host-profiles": {
+      "types": "./dist/workstation/host-profiles/index.d.ts",
+      "import": "./dist/workstation/host-profiles/index.js"
     },
     "./workstation/capture-launcher": {
       "types": "./dist/workstation/local/h2a/runtime/remote-agent/capture-launcher.d.ts",
@@ -1412,7 +1424,8 @@
   "bin": {
     "cluster-mesh": "./dist/workstation/cli.js",
     "session-archive": "./dist/session-archive/bin.js",
-    "cluster-mesh-lane": "./dist/workstation/lane-pilot/cli.js"
+    "cluster-mesh-lane": "./dist/workstation/lane-pilot/cli.js",
+    "cluster-mesh-stp": "./dist/workstation/agent-terminal/cli.js"
   },
   "engines": {
     "node": ">=24.15.0 <25.0.0 || >=25.9.0"
@@ -1444,13 +1457,17 @@
     "@stablelib/sha256": "2.0.1",
     "ajv": "8.20.0",
     "hono": "^4.13.16",
-    "toml-eslint-parser": "0.10.1"
+    "toml-eslint-parser": "0.10.1",
+    "zod": "^4.6.7"
   },
+  "//peerDependencies": "@sentropic/chat-core is wider than what stp accepts, so that a consumer that keeps 0.3.4 or 0.3.5 and does not use stp has no conflict. stp itself refuses a version under 0.3.7 when it starts (src/workstation/agent-terminal/index.ts).",
   "peerDependencies": {
     "@sentropic/design-system-svelte": "^0.34.0",
     "@sentropic/auth-ui": "^0.9.0",
     "svelte": "^5.0.0",
     "@sentropic/engram": ">=0.38.0 <0.39.0",
+    "@sentropic/chat-core": "^0.3.4",
+    "@sentropic/bash": "0.1.0-rc.0",
     "@sentropic/comments": "^0.3.0 || ^0.4.0 || ^0.5.0 || ^0.6.0",
     "@sentropic/llm-mesh": "0.19.2 || >=0.22.0 <0.39.0",
     "@sentropic/llm-gateway": ">=0.19.0 <0.28.0",
@@ -1461,6 +1478,12 @@
     "jose": "^5.10.0 || ^6.1.0"
   },
   "peerDependenciesMeta": {
+    "@sentropic/bash": {
+      "optional": true
+    },
+    "@sentropic/chat-core": {
+      "optional": true
+    },
     "@sentropic/design-system-svelte": {
       "optional": true
     },

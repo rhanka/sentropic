@@ -31,7 +31,7 @@
 - [x] No exception required so far.
 
 ## AI Flaky tests
-- [x] No AI test touched.
+- [x] Device speech does not use an AI provider.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick** (one test cycle on GitHub).

@@ -179,7 +179,7 @@ export const providerProfiles = {
     capabilities: capabilities({
       reasoningTier: 'advanced',
       structuredOutputLevel: 'json-schema',
-      accountTransports: ['mistral-vibe'],
+      accountTransports: ['mistral-vibe', 'mistral-key'],
     }),
   },
   cohere: {

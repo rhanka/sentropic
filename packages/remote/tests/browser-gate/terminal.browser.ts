@@ -40,7 +40,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   await latest.waitFor();
   const composer = page.locator('#conversation .compose');
   await composer.locator('textarea').fill('Now the month');
-  await composer.getByRole('button').click();
+  await composer.getByRole('button', { name: fr('chat.send'), exact: true }).click();
   await page.getByRole('log').getByText(fr('chat.received'), { exact: true }).waitFor();
   await latest.waitFor({ state: 'hidden' });
   assert.ok(await answer.evaluate(node => node.getBoundingClientRect().top >= node.closest('[role=log]')!.getBoundingClientRect().top));
