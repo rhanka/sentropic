@@ -114,7 +114,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - [ ] **Mistral subscription sign-in**
   - [x] Reuse llm-mesh browser enrollment and check the key before saving it. Keep provider errors free of credentials.
   - [x] Wire `stp login` and `/login` with subscription-first guidance.
-  - [ ] Cover sign-in outcomes and credential handling with a fake server.
+  - [x] Cover sign-in outcomes and credential handling with a fake server.
   - [ ] Verify cluster-mesh, llm-mesh and llm-gateway in GitHub CI.
 - [ ] **Lot 3 — Proof on Mistral, on a scratch clone**
   - [x] Points 1 to 7 of section 7 of the design; point 7 from one Mistral model to another.
