@@ -279,7 +279,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     const labels = labelCache;
     const selfName = context.principalLabel?.trim();
     const ownFallback = selfName && !selfName.includes('@') ? selfName : get(translate)('Moi', 'You');
-    const unknownLabel = get(translate)('Membre', 'Former participant');
+    const unknownLabel = get(translate)('Ancien participant', 'Former participant');
     const rows: ReaderRow[] = [];
     for (const thread of assembled) {
       const state: CommentState = closedThreads.get(thread.threadId) === true ? 'closed' : 'open';

@@ -21,6 +21,9 @@
   - [x] `packages/pages/tests/v0-ports.test.ts`
   - [x] `packages/pages/tests/raw-address.test.ts`
   - [x] `packages/pages/tests/mcp-oauth.test.ts`
+  - [x] `packages/pages/shell/svelte/src/**` (French wording only)
+  - [x] `packages/pages/tests/any-page-fallback.test.ts`
+  - [x] `packages/pages/tests/artifact-frame.test.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -48,5 +51,7 @@
 - [x] **Lot 2 — Tests**
   - [x] ZIP gate accepts mp4 and refuses mp3; the magic check accepts a real mp4 header and refuses webm bytes named mp4.
   - [x] A published mp4 is served with its type, `accept-ranges` and byte ranges.
+- [x] **Lot 3 — French wording found by the language review**
+  - [x] Address the person as « tu » everywhere, name a former participant correctly, and use plain verbs for moving a draft and unpinning the header.
 - [ ] **Lot N — Final validation**
   - [ ] CI green on the pull request.

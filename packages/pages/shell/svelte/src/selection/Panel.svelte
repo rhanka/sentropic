@@ -246,7 +246,7 @@
           {#if review.getDraftBody(review.pageDraftKey)}
             <p>{$translate('Le brouillon de la page entière est conservé tel quel.','The whole-page draft is kept as it is.')}</p>
           {:else}
-            <Button size="sm" variant="secondary" onclick={() => moveOrphan(orphanDraft.key)}>{$translate('Porter sur la page entière','Move to the whole page')}</Button>
+            <Button size="sm" variant="secondary" onclick={() => moveOrphan(orphanDraft.key)}>{$translate('Déplacer sur la page entière','Move to the whole page')}</Button>
           {/if}
         </div>
       {/each}

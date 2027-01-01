@@ -1135,7 +1135,7 @@
         <!-- Shell-owned question: it names the page or the site, or the text
           that would be lost, and nothing opens until the reader accepts it. -->
         <div class="reader-navigation" bind:this={navigationNotice}><Notification title={losesText
-          ? $translate('Votre texte non envoyé sera perdu. Ouvrir l’autre page ?', 'Your unsent text will be lost. Open the other page?')
+          ? $translate('Ton texte non envoyé sera perdu. Ouvrir l’autre page ?', 'Your unsent text will be lost. Open the other page?')
           : request ? $translate('Ouvrir la page ' + request.artifactId + ' ?', 'Open page ' + request.artifactId + '?')
           : $translate('Ouvrir ' + new URL(url!).host + ' ?', 'Open ' + new URL(url!).host + '?')}>
           {#snippet actions()}
