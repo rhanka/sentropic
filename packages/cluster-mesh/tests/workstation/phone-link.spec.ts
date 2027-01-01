@@ -2,6 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { canonicalTrunkJson } from '../../src/workstation/link/index.js';
+import { PairingRenewal } from '../../src/workstation/link/pairing-renewal.js';
+import type { TrunkCatalogueSource } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { activeRemoteUpRunner, drainRemoteUpRunnerForCli, productionUpWiring } from '../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
 import type { PhoneDesk, PhoneLink } from '../../src/workstation/local/h2a/runtime/remote-agent/phone.js';
 import { startRemoteRunnerWorker } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-worker.js';
@@ -14,12 +16,13 @@ import { FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
 const check = { op: 'check', args: {} };
 const call = (body: unknown = check, more = {}) => ({ body, q: randomUUID(), ...more });
 
-function linked(automatic: { selected(): boolean; bootDeadline: number } | undefined = { selected: () => true, bootDeadline: 1e9 }) {
+function linked(automatic: { selected(): boolean; bootDeadline: number } | undefined = { selected: () => true, bootDeadline: 1e9 },
+  catalogue?: TrunkCatalogueSource) {
   const links: PhoneLink[] = [], phone = vi.fn<PhoneDesk>(async link => { links.push(link); });
   // Only the current endpoint renews its pairing, which a phone requires. The renewal service stays away.
   vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
   onTestFinished(() => { vi.unstubAllGlobals(); });
-  const site = querySite({ automatic, phone, enrolment: { ...FAKE_ENROLMENT, endpoint: 'wss://remote.example.invalid/trunk/v1' } });
+  const site = querySite({ automatic, catalogue, phone, enrolment: { ...FAKE_ENROLMENT, endpoint: 'wss://remote.example.invalid/trunk/v1' } });
   const socket = site.sockets[0]!;
   /** The admitted link has read six records. */
   let s = 6;
@@ -49,19 +52,94 @@ it('ignores a call before the link is ready, and keeps the link', () => {
   expect(syncing.socket.close).not.toHaveBeenCalled();
 });
 
-it('ignores another spelling, another channel, a wrong number and a field too many', () => {
+it('ignores another spelling, an oversize phone record, another channel, a wrong number and a field too many', () => {
   const { site, socket, phone, raw } = linked();
   socket.admit();
   const record = (s: number, more = {}) => ({ ...call(), ch: 0, s, t: 'x-phone', v: 1, ...more });
   raw(s => JSON.stringify(record(s), null, 1));
+  raw(s => canonicalTrunkJson(record(s, { body: { op: 'begin', args: { code: 'A'.repeat(8150) } } })));
   raw(s => canonicalTrunkJson(record(s)).replace('"op":"check"', '"op":"list","op":"check"'));
   raw(s => canonicalTrunkJson(record(s)).replace('"check"', '"\\u0063heck"'));
   raw(s => canonicalTrunkJson(record(s, { q: 'C53AE880-1185-462B-80BE-FD4A865EBE88' })));
   raw(s => canonicalTrunkJson(record(s, { more: 1 })));
   expect(phone).not.toHaveBeenCalled();
+  expect(socket.close).not.toHaveBeenCalled();
   raw(s => canonicalTrunkJson(record(s)));
   expect(phone).toHaveBeenCalledOnce();
   expect(site.client.getState()).toBe('ready');
+});
+
+it('ignores a call during query wait, drain and invalid catalogue without closing the link', async () => {
+  const waiting = linked();
+  waiting.socket.hello();
+  waiting.socket.receive('x-phone', call());
+  waiting.socket.answer('clear');
+  waiting.socket.ready(true, 120_000, 5_800);
+  expect(waiting.phone).not.toHaveBeenCalled();
+  expect(waiting.socket.close).not.toHaveBeenCalled();
+  expect(waiting.site.client.getState()).toBe('ready');
+
+  const draining = linked();
+  draining.socket.admit();
+  draining.site.advance(5_800);
+  draining.socket.receive('x-phone', call());
+  expect(draining.phone).not.toHaveBeenCalled();
+  expect(draining.socket.close).not.toHaveBeenCalled();
+
+  let emit!: (event: { readonly rows: readonly { readonly sessionId: string; readonly state: string;
+    readonly workStatus: string; readonly hostKind: 'native'; readonly operable: boolean }[]; readonly truncatedRows: number }) => void;
+  const bad = linked({ selected: () => true, bootDeadline: 1e9 }, {
+    startWatch: fn => { emit = fn; }, stopWatch() {}, applyRevokedInstances() {}, setInstanceStatus() {},
+  });
+  bad.socket.admit();
+  bad.socket.receive('watch.start', { ch: 1 });
+  await vi.waitFor(() => expect(emit).toBeDefined());
+  const row = { sessionId: nativeCatalogueSid('dup'), state: 'live', workStatus: 'idle', hostKind: 'native' as const, operable: true };
+  emit({ rows: [row, row], truncatedRows: 0 });
+  expect(bad.socket.sent.some(item => item.t === 'err' && item.code === 'catalogue-too-large')).toBe(true);
+  bad.socket.receive('x-phone', call());
+  expect(bad.phone).not.toHaveBeenCalled();
+  expect(bad.socket.close).not.toHaveBeenCalled();
+  expect(bad.site.client.getState()).toBe('ready');
+});
+
+it('reports pair-ended only on positive pairing expiry, never site-ended', async () => {
+  const ended = linked({ selected: () => true, bootDeadline: 103_000 });
+  ended.socket.admit();
+  ended.socket.receive('x-phone', call());
+  await vi.waitFor(() => expect(ended.links[0]!.refusal()).toBeUndefined());
+  ended.site.advance(3_000, false);
+  expect(ended.links[0]!.refusal()).toBe('pair-ended');
+
+  const siteBox = linked({ selected: () => true, bootDeadline: 1e9 });
+  siteBox.socket.admit(true, 3_000);
+  siteBox.socket.receive('x-phone', call());
+  await vi.waitFor(() => expect(siteBox.links[0]!.refusal()).toBeUndefined());
+  siteBox.site.advance(3_000, false);
+  expect(siteBox.links[0]!.refusal()).toBe('blocked');
+
+  let boot: number | null = 1_000;
+  const renewed = vi.fn();
+  const base = Date.parse('2030-01-01T00:00:00.000Z');
+  const pairing = new PairingRenewal({
+    clock: { setTimeout: () => 0, clearTimeout() {} }, boot: () => boot, random: () => 0.5,
+    pausesAtSiteEnd: true, renewed, refused: vi.fn(),
+    renew: async () => ({ kind: 'renewed', due: base + 10_000, lease: {
+      serverTime: new Date(base).toISOString(), lastRefreshedAt: new Date(base).toISOString(),
+      refreshExpiresAt: new Date(base + 5_000).toISOString(), hardExpiresAt: new Date(base + 50_000).toISOString(),
+      linkAuthExpiresAt: new Date(base + 20_000).toISOString(), stepUpRequired: false,
+    } }),
+  });
+  pairing.beforeDial(boot, 1e9);
+  boot = 1_000 + 15 * 86_400_000;
+  expect(pairing.pairingEnded).toBe(false); // Unconfirmed initial window is not proven expiry.
+  boot = 1_000;
+  await vi.waitFor(() => expect(renewed).toHaveBeenCalledOnce());
+  expect(pairing.pairingEnded).toBe(false);
+  boot = 6_000;
+  expect(pairing.pairingEnded).toBe(true); // Site-confirmed refresh expiry passed.
+  boot = null;
+  expect(pairing.pairingEnded).toBe(false); // Unreadable clock proves nothing.
 });
 
 it('answers with the number of the call, and nothing once the link may not serve', async () => {

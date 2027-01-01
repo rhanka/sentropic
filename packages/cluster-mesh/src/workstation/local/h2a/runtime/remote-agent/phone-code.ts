@@ -1,6 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { lstatSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
+import { isPhoneBytes } from "../../../../../trunk/index.js";
 import { generateConsentConfirmationCode } from "../../../../consent/tty-prompt.js";
 import { PHONE_CODE_FILE, privateJson, readRemoteSetting, remoteStateFile, type RemoteEnvironment } from "../../../remote-setting.js";
 import { LocalRefusal } from "../../../server.js";
@@ -31,7 +32,7 @@ export function matchPhoneCode(env: RemoteEnvironment, digest: string, now = Dat
   const file = remoteStateFile(env, PHONE_CODE_FILE);
   if (!present(file)) return;
   const saved = privateJson(file), { expiresAt } = saved;
-  if (saved.version !== 1 || typeof saved.digest !== "string" || !/^[0-9a-f]{64}$/.test(saved.digest) ||
+  if (Object.keys(saved).length !== 3 || saved.version !== 1 || typeof saved.digest !== "string" || !/^[0-9a-f]{64}$/.test(saved.digest) ||
       typeof expiresAt !== "string" || new Date(expiresAt).toISOString() !== expiresAt) throw new LocalRefusal("remote-file-unsafe");
   return timingSafeEqual(Buffer.from(saved.digest), Buffer.from(digest)) && now < Date.parse(expiresAt) ? `${digest} ${expiresAt}` : undefined;
 }
@@ -50,9 +51,12 @@ export function readPhoneKey(env: RemoteEnvironment, pairing: string): PhoneKey 
   const file = remoteStateFile(env, PHONE_KEY_FILE);
   if (!present(file)) return;
   const key = privateJson(file) as unknown as PhoneKey;
-  if (key.version !== 1 || ![key.scope, key.pairing].every(value => /^[0-9a-f]{64}$/.test(value)) || typeof key.be !== "boolean" ||
-      ![key.id, key.user, key.publicKey].every(value => typeof value === "string" && /^[\w-]+$/.test(value)) ||
-      !Number.isInteger(key.counter) || key.counter < 0 || key.counter > 0xffffffff) throw new LocalRefusal("remote-file-unsafe");
+  if (Object.keys(key).length !== 8 || key.version !== 1 ||
+      ![key.scope, key.pairing].every(value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) ||
+      typeof key.be !== "boolean" || !isPhoneBytes(key.id, 1, 1023) || !isPhoneBytes(key.user, 16) ||
+      !isPhoneBytes(key.publicKey, 1, 1024) || !Number.isInteger(key.counter) || key.counter < 0 || key.counter > 0xffffffff) {
+    throw new LocalRefusal("remote-file-unsafe");
+  }
   return key.pairing === pairing ? key : undefined;
 }
 

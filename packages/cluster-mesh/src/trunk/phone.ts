@@ -35,8 +35,9 @@ const exact = (shape: Record<string, Check>): Check => value => value !== null &
   Object.entries(shape).every(([key, check]) => Object.hasOwn(value, key) && check((value as Record<string, unknown>)[key]));
 const text = (pattern: RegExp): Check => value => typeof value === 'string' && pattern.test(value);
 /** Canonical unpadded base64url: the unused bits of the last character are zero. */
-const bytes = (min: number, max = min): Check => value => typeof value === 'string' &&
+export const isPhoneBytes = (value: unknown, min: number, max = min): value is string => typeof value === 'string' &&
   /^(?:[\w-]{4})*(?:[\w-][AQgw]|[\w-]{2}[AEIMQUYcgkosw048])?$/.test(value) && value.length * 3 >> 2 >= min && value.length * 3 >> 2 <= max;
+const bytes = (min: number, max = min): Check => value => isPhoneBytes(value, min, max);
 const oneOf = (options: readonly unknown[]): Check => value => options.includes(value);
 const count: Check = value => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 65535;
 const sid = text(/^n-[0-9a-f]{32}$/), part = text(/^[A-Za-z0-9._:-]{1,64}$/), hash = text(/^[0-9a-f]{64}$/);

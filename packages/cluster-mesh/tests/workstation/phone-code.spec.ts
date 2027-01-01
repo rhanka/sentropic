@@ -13,7 +13,10 @@ async function armed() {
   const box = pairedBox();
   await box.enable();
   const folder = dirname(box.setting), { pairing } = readRemoteSetting(box.env)!;
-  const key = (id: string): PhoneKey => ({ version: 1, scope: 'a'.repeat(64), pairing, id, user: 'dXNlcg', publicKey: `${id}AA`, be: true, counter: 0 });
+  const key = (id: string): PhoneKey => ({
+    version: 1, scope: 'a'.repeat(64), pairing, id: Buffer.from(id).toString('base64url'),
+    user: Buffer.alloc(16, 1).toString('base64url'), publicKey: Buffer.from(`${id}-key`).toString('base64url'), be: true, counter: 0,
+  });
   return { box, pairing, key, code: join(folder, 'phone-code.json'), file: join(folder, 'phone-key.json') };
 }
 
@@ -27,7 +30,7 @@ it('recognizes only the latest code, strictly before its end', async () => {
   expect(matchPhoneCode(box.env, second, epoch + 14 * day - 1)).toBe(match);
   expect(matchPhoneCode(box.env, second, epoch + 14 * day)).toBeUndefined();
   const saved = JSON.parse(readFileSync(code, 'utf8'));
-  for (const wrong of [{ version: 2 }, { digest: 'x' }, { expiresAt: 'soon' }, { expiresAt: '2030-01-01' }]) {
+  for (const wrong of [{ version: 2 }, { digest: 'x' }, { expiresAt: 'soon' }, { expiresAt: '2030-01-01' }, { extra: 1 }]) {
     writeFileSync(code, JSON.stringify({ ...saved, ...wrong }));
     expect(() => matchPhoneCode(box.env, second, epoch)).toThrow();
   }
@@ -61,7 +64,8 @@ it('ignores the key of another pairing and refuses a damaged file', async () => 
   const { box, pairing, key, file } = await armed();
   savePhoneKey(box.env, key('first'));
   expect(readPhoneKey(box.env, 'c'.repeat(64))).toBeUndefined();
-  for (const wrong of [{ version: 2 }, { id: '' }, { be: 1 }, { counter: -1 }, { counter: 2 ** 32 }, { publicKey: null }, { scope: 1 }]) {
+  for (const wrong of [{ version: 2 }, { id: '' }, { id: 'AB' }, { id: 'first' }, { user: 'dXNlcg' }, { be: 1 }, { counter: -1 },
+    { counter: 2 ** 32 }, { publicKey: null }, { publicKey: 'AB' }, { scope: 1 }, { extra: 1 }]) {
     writeFileSync(file, JSON.stringify({ ...key('first'), ...wrong }));
     expect(() => readPhoneKey(box.env, pairing)).toThrow();
   }

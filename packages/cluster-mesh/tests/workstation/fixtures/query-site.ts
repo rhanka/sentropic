@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, onTestFinished, vi } from 'vitest';
-import { TrunkClient, type TrunkConnectionHandlers, type TrunkTerminalConsumer } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { TrunkClient, type TrunkCatalogueSource, type TrunkConnectionHandlers, type TrunkTerminalConsumer } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import type { PhoneDesk } from '../../../src/workstation/local/h2a/runtime/remote-agent/phone.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createEmptyCatalogueSource } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
@@ -19,6 +19,7 @@ export function querySite(options: {
   clientVersion?: string;
   terminalConsumer?: TrunkTerminalConsumer;
   failFirstDial?: boolean;
+  catalogue?: TrunkCatalogueSource;
   phone?: PhoneDesk;
 } = {}) {
   const box = options.box ?? createRemoteAgentSandbox();
@@ -99,7 +100,7 @@ export function querySite(options: {
       automatic: options.automatic, phone: options.phone,
       authorityStore: store, enrolment: { ...enrolment, nodeId: box.nodeId },
       terminalConsumer: options.terminalConsumer, runnerAuthority: () => ({ allowed: true }),
-      catalogue: createEmptyCatalogueSource(), qualifiedClockSources: { bootTimeMs: boot, utcMs: now, utcErrorBoundMs: () => 10 },
+      catalogue: options.catalogue ?? createEmptyCatalogueSource(), qualifiedClockSources: { bootTimeMs: boot, utcMs: now, utcErrorBoundMs: () => 10 },
     });
     expect(client.start().ok).toBe(true);
     return client;

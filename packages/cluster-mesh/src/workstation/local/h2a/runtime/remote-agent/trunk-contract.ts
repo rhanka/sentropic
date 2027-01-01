@@ -47,6 +47,7 @@ import {
   isTrunkRecord
 } from "./types.js";
 import { CLAUDE_FRAME_BYTES, isClaudeFrame } from "../../../../../trunk/claude-change.js";
+import { PHONE_MAX_BYTES } from "../../../../../trunk/phone.js";
 import type {
   CatalogueDelta,
   CatalogueSessionRow,
@@ -198,8 +199,8 @@ export function createStaticTrunkContractProvider(
       return { ok: false, code: "invalid-claude-frame",
         ...(Number.isSafeInteger(parsed.s) && { discardedSequence: parsed.s as number }) };
     }
-    // Two readings of one order are never possible: another spelling of it is ignored.
-    if (parsed.t === "x-phone" && !(frame[4] === 123 && isCanonical(parsed, text))) {
+    // Two readings of one order are never possible: another spelling or an oversize record is ignored alone.
+    if (parsed.t === "x-phone" && (declaredLen > PHONE_MAX_BYTES || !(frame[4] === 123 && isCanonical(parsed, text)))) {
       return { ok: false, code: "invalid-phone-record", ...(Number.isSafeInteger(parsed.s) && { discardedSequence: parsed.s as number }) };
     }
     // SIZE BEFORE SCHEMA. A record over its bound is refused for being too

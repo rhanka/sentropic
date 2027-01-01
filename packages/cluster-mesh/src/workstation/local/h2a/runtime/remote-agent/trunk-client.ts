@@ -2770,7 +2770,9 @@ export class TrunkClient {
     if (!live() || ch !== 0 || typeof q !== "string" || !PHONE_CALL_ID.test(q) || Object.keys(rec).length !== 6) return;
     void this.#opts.phone?.({
       conn,
-      refusal: () => !this.#opts.automatic ? "automatic" : live() && conn.authority && this.#mayServeAutomatically(conn) &&
+      refusal: () => !this.#opts.automatic ? "automatic" :
+        !live() || !conn.authority || !this.#mayServeAutomatically(conn) ? "blocked" :
+        this.#pairing?.pairingEnded ? "pair-ended" :
         !this.#fenced(conn) && this.#pairing?.canProve() && !this.#pairing.stepUpRequired ? undefined : "blocked",
       send: (answer, current) => live() && this.#sendRecord(conn, { t: "x-phone-result", ch: 0, q, body: answer }, current)
     }, body);

@@ -103,6 +103,12 @@ export class PairingRenewal {
     return boot !== null && boot < Math.min(this.#hard, this.#window, this.#siteEnd);
   }
 
+  /** Positive evidence that the pairing's own hard or refresh deadline has passed. */
+  get pairingEnded(): boolean {
+    const boot = this.#opts.boot();
+    return boot !== null && (boot >= this.#hard || (this.#linkEnd !== 0 && boot >= this.#window));
+  }
+
   get stepUpRequired(): boolean { return this.#pending; }
 
   requireVerification(): void {
