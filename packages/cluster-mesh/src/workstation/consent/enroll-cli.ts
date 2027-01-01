@@ -44,9 +44,10 @@ export function parseClusterEnrollArgs(argv: readonly string[]): ClusterEnrollPa
     if (arg === '--help' || arg === '-h') {
       help = true;
     } else if (arg === '--site') {
+      if (site) return { ok: false, reason: 'repeated-option', message: '--site may be supplied only once.' };
       const value = takeValue(i);
       const url = value && URL.canParse(value) ? new URL(value) : null;
-      if (site || !url || (value !== url.origin && value !== url.origin + '/') || url.protocol !== 'https:') {
+      if (!url || (value !== url.origin && value !== url.origin + '/') || url.protocol !== 'https:') {
         return { ok: false, reason: 'invalid-site', message: '--site requires an HTTPS origin.' };
       }
       site = url.origin;
@@ -54,6 +55,7 @@ export function parseClusterEnrollArgs(argv: readonly string[]): ClusterEnrollPa
     } else if (arg === '--replace') {
       replace = true;
     } else if (arg === '--profile') {
+      if (profileUrl) return { ok: false, reason: 'repeated-option', message: '--profile may be supplied only once.' };
       const val = takeValue(i);
       if (!val || !val.startsWith('https://')) {
         return { ok: false, reason: 'invalid-profile-url', message: '--profile requires an https:// URL.' };
@@ -61,6 +63,7 @@ export function parseClusterEnrollArgs(argv: readonly string[]): ClusterEnrollPa
       profileUrl = val;
       i += 1;
     } else if (arg === '--sha256') {
+      if (expectedSha256Hex) return { ok: false, reason: 'repeated-option', message: '--sha256 may be supplied only once.' };
       const val = takeValue(i);
       if (!val || !SHA256_HEX_RE.test(val)) {
         return { ok: false, reason: 'invalid-sha256', message: '--sha256 requires a 64-character hex digest.' };
@@ -68,6 +71,7 @@ export function parseClusterEnrollArgs(argv: readonly string[]): ClusterEnrollPa
       expectedSha256Hex = val.toLowerCase();
       i += 1;
     } else if (arg === '--preprod') {
+      if (preprodClusterId) return { ok: false, reason: 'repeated-option', message: '--preprod may be supplied only once.' };
       const val = takeValue(i);
       if (!val || !CLUSTER_ID_RE.test(val)) {
         return { ok: false, reason: 'invalid-preprod-id', message: '--preprod requires a valid cluster identifier.' };

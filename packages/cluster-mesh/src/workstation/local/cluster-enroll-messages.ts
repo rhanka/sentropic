@@ -11,6 +11,7 @@ const messages: Record<string, readonly [string, string]> = {
   'incomplete-profile-pin': ['--profile and --sha256 must be supplied together.', '--profile et --sha256 doivent être fournis ensemble.'],
   'invalid-preprod-id': ['--preprod requires a valid cluster identifier.', '--preprod exige un identifiant de cluster valide.'],
   'unknown-option': ['An unknown option was supplied.', 'Une option inconnue a été fournie.'],
+  'repeated-option': ['An option was supplied more than once.', 'Une option a été fournie plusieurs fois.'],
   'profile-audience': ['The OAuth audience must belong to the selected site.', 'L’audience OAuth doit appartenir au site sélectionné.'],
   'profile-subject': ['The site profile uses an unsupported OAuth subject.', 'Le profil du site utilise une identité OAuth non prise en charge.'],
   'sign-in-callback-invalid': ['The pasted address does not belong to this sign-in.', 'L’adresse collée ne correspond pas à cette connexion.'],

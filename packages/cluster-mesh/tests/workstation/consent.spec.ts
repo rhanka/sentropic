@@ -70,6 +70,23 @@ describe('workstation/consent canonical cluster enroll CLI parser', () => {
     expect(parseClusterEnrollArgs(['--qr']).ok).toBe(false);
     expect(parseClusterEnrollArgs(['--help'])).toEqual({ ok: true, options: { help: true } });
   });
+
+  it('refuses a repeated --profile, --sha256, --preprod or --site', () => {
+    const repeated: [string, string, string?][] = [
+      ['--profile', 'https://x.test/p', '--profile'],
+      ['--sha256', DIGEST, '--sha256'],
+      ['--preprod', 'preprod-1', '--preprod'],
+      ['--site', 'https://x.test', '--site'],
+    ];
+    for (const [flag, value, again] of repeated) {
+      const argv = [flag, value, again ?? flag, again === '--profile' ? 'https://y.test/p'
+        : again === '--sha256' ? 'b'.repeat(64)
+        : again === '--preprod' ? 'preprod-2' : 'https://y.test'];
+      const result = parseClusterEnrollArgs(argv);
+      expect(result.ok, argv.join(' ')).toBe(false);
+      if (!result.ok) expect(result.reason).toBe('repeated-option');
+    }
+  });
 });
 
 describe('workstation/consent D5-hardened TTY prompt, V14 /h2a:rc, V15 URL/banner, workspace-link', () => {
