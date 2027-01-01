@@ -1,7 +1,7 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWorkstationCli } from '../../src/workstation/cli.js';
 import { runAccounts } from '../../src/workstation/seat-usage/command.js';
 import { fileRefresh } from '../../src/workstation/seat-usage/binding.js';
@@ -288,6 +288,31 @@ describe('account attribution', () => {
     expect(read().accounts[0]).toMatchObject({ unreadableSince: first, state: 'unknown' });
     expect(output.at(-1)).toContain('illisible depuis');
     expect(week(0).status).toBe('last known');
+  });
+
+  it('prints each tool as soon as it is read, without any account name', async () => {
+    for (const tool of ['claude', 'muse']) {
+      await command('add', tool, 'private seat');
+      await command('use', tool, 'private seat');
+    }
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    const errors: string[] = [], lines: string[] = [];
+    const done = runAccounts(['refresh'], {
+      env: { HOME: home, XDG_STATE_HOME: home, LANG: 'fr_CA.UTF-8' }, uid, now: () => now,
+      out: (line) => lines.push(line), err: (line) => errors.push(line),
+      collect: async (tool) => {
+        if (tool === 'claude') { await slow; return { issue: 'unavailable' }; }
+        return { cells: [sample('all', '7d', used, ++now, reset, 'usage')!] };
+      },
+    });
+    await vi.waitFor(() => expect(errors).toEqual(['lecture en cours : claude, muse', 'muse · à jour · lecture en cours : claude']));
+    expect(lines).toEqual([]);
+    release();
+    expect(await done).toBe(3);
+    expect(errors.at(-1)).toBe('claude · pas de mesure à jour');
+    expect(errors.join()).not.toContain('private seat');
+    expect(lines).toHaveLength(2);
   });
 
   it('serializes overlapping probes per tool and preserves a success when the next probe fails', async () => {

@@ -40,8 +40,8 @@
   - [x] Remove `MemoryHigh` from the lane scope, keep `MemoryMax=8G`.
 - [x] **Lot 2 — Codex reading**
   - [x] Reproduce a second read that fails after a good one, then correct it.
-- [ ] **Lot 3 — Progress of `accounts refresh`**
-  - [ ] Print each tool as soon as it is read, with the tools still being read.
+- [x] **Lot 3 — Progress of `accounts refresh`**
+  - [x] Print each tool as soon as it is read, with the tools still being read.
 - [ ] **Lot 4 — Packages of stp**
   - [ ] Keep them optional peers; check them all once at start.
 - [ ] **Lot 5 — Final validation**

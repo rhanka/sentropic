@@ -4,16 +4,21 @@ import { ensurePrivateDirectory } from '../local/paths.js';
 import { LockTimeoutError, withLock } from '../shared/locks.js';
 import { fileRefresh } from './binding.js';
 import { collect } from './collect.js';
-import { hour, tools } from './model.js';
+import { hour, tools, type Tool } from './model.js';
 import { readStore, updateStore } from './store.js';
 
+/** Called once before the first read, then after each one, with the tools still being read. */
+export type Progress = (remaining: readonly Tool[], done?: { readonly tool: Tool; readonly measured: boolean }) => void;
+
 export async function refreshAccounts(stateDir: string, uid: number, env: NodeJS.ProcessEnv,
-  now: () => number, probe = collect): Promise<boolean> {
+  now: () => number, probe = collect, progress: Progress = () => {}): Promise<boolean> {
   const home = env.HOME && isAbsolute(env.HOME) ? env.HOME : homedir();
   const active = readStore(stateDir, uid).active;
   const declared = tools.filter((tool) => active[tool]);
   if (declared.length) ensurePrivateDirectory(stateDir, uid);
-  const results = await Promise.all(declared.map(async (tool) => {
+  const remaining = new Set(declared);
+  if (declared.length) progress(declared);
+  const refresh = async (tool: Tool): Promise<boolean> => {
     try {
       return await withLock(join(stateDir, `seat-usage-${tool}.lock`), async () => {
         const data = readStore(stateDir, uid);
@@ -45,6 +50,12 @@ export async function refreshAccounts(stateDir: string, uid: number, env: NodeJS
       if (error instanceof LockTimeoutError) return false;
       throw error;
     }
+  };
+  const results = await Promise.all(declared.map(async (tool) => {
+    const measured = await refresh(tool);
+    remaining.delete(tool);
+    progress([...remaining], { tool, measured });
+    return measured;
   }));
   return results.every(Boolean);
 }

@@ -1,6 +1,6 @@
 import { localServicePaths } from '../local/paths.js';
 import { clearDoubt, declareSeat, distinctName, findSeat, saveCells } from './binding.js';
-import { formatAccounts, formatError } from './format.js';
+import { formatAccounts, formatError, formatProgress } from './format.js';
 import { observation } from './manual.js';
 import { isTool, key, safeName } from './model.js';
 import { readAccounts } from './read.js';
@@ -43,7 +43,8 @@ export async function runAccounts(argv: readonly string[], deps: Deps): Promise<
       await updateStore(stateDir, uid, (data) => { data.mcp = tool === 'on'; return true; });
     } else if (command === 'refresh' && argv.length === 1) {
       const { refreshAccounts } = await import('./refresh.js');
-      const measured = await refreshAccounts(stateDir, uid, env, now, deps.collect);
+      const measured = await refreshAccounts(stateDir, uid, env, now, deps.collect,
+        (remaining, done) => err(formatProgress(remaining, done, locale)));
       list();
       return measured ? 0 : 3;
     } else if (isTool(tool) && safeName(name)) {

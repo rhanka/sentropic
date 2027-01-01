@@ -1352,7 +1352,9 @@ the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
 
 - `add|use|forget|rename <tool> "<name>"` registers and binds seats.
 - `refresh` measures every active tool and exits `3` when any active
-  tool could not be measured.
+  tool could not be measured. It prints one line on the error output as
+  soon as a tool is read, with the tools still being read; the listing
+  follows on the standard output.
 - `record <tool> "<name>" <period> <used percent> <observed ISO time>
   [reset ISO time]` stores a manual reading (for `agy`, prefix the
   period with `<gemini|claude-gpt>/`); `denied` and `login-required`
