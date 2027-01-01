@@ -38,7 +38,8 @@ export function createModels(options: ModelsOptions): Models {
       // The gateway catalog reflects routing policy, so verify the key with Mistral before saving it.
       await inventoryAt('https://api.mistral.ai/v1/models', { authorization: `Bearer ${key}` }, 'Mistral', signal);
       signal?.throwIfAborted();
-      await gateway.importKey(key, signal);
+      if (signal) await gateway.importKey(key, signal);
+      else await gateway.importKey(key);
     },
     async models() {
       const { directModels, MISTRAL_TRANSPORT, directToolCalls } = await import('./policy.js');

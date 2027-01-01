@@ -28,7 +28,6 @@ export async function login({ keyboard, screen, models, env }: ChoosingParts): P
     signal = AbortSignal.any([signal, AbortSignal.timeout(Math.min(expires, 5 * 60_000))]);
     signal.throwIfAborted();
     const url = new URL(session.url);
-    if (url.username || url.password) throw new Error();
     screen.text(`${TEXTS.loginOpen}\n${url.href}`);
     if (env.DISPLAY || env.WAYLAND_DISPLAY) {
       const browser = spawn('xdg-open', [url.href], { env, stdio: 'ignore', detached: true });
