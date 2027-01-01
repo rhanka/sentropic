@@ -131,3 +131,82 @@ test('two windows: text is written by the window where typed and another window 
   storeA.close(); storeB.close(); storeC.close();
 });
 
+test('limits, 30-day expiry, clock rollback, person change, and per-site sign-out marks', async () => {
+  const backend = createMemoryBackend();
+  let t = 50_000_000;
+  const personA = await remotePersonMark('tenant-1', 'user-a');
+  const personB = await remotePersonMark('tenant-1', 'user-b');
+  const store = openKeptStore({ installed: true, backend, channel: null, now: () => t });
+  const drafts = createKeptDrafts({ kept: store, now: () => t, schedule: () => () => {} });
+  await drafts.sync(personA, t + 8 * 3600_000);
+
+  // Over 8 KiB is refused.
+  const bigDigest = await sessionDigest('node-1', { ...baseRow, sid: 'big' });
+  drafts.scheduleEdit(bigDigest, 'a'.repeat(REMOTE_DRAFT_MAX_BYTES + 1), 'Big');
+  await drafts.flushAll();
+  assert.equal(backend.data.texts.size, 0);
+
+  // Up to 20 sessions are kept; the 21st is refused while existing updates stay allowed.
+  for (let i = 0; i < REMOTE_DRAFT_MAX_SESSIONS; i++) {
+    const d = await sessionDigest('node-1', { ...baseRow, sid: 's-' + i });
+    drafts.scheduleEdit(d, 'msg ' + i, 'Session ' + i);
+  }
+  await drafts.flushAll();
+  assert.equal(backend.data.texts.size, REMOTE_DRAFT_MAX_SESSIONS);
+  const d21 = await sessionDigest('node-1', { ...baseRow, sid: 's-20' });
+  drafts.scheduleEdit(d21, 'overflow', 'Overflow');
+  await drafts.flushAll();
+  assert.equal(backend.data.texts.size, REMOTE_DRAFT_MAX_SESSIONS);
+
+  // Clock rollback over 5 min clears copies while keeping texts.
+  backend.data.copies.set('c1', { x: 1 });
+  t -= CLOCK_SKEW_MS + 1;
+  await drafts.checkState();
+  assert.equal(backend.data.copies.size, 0);
+  assert.equal(backend.data.texts.size, REMOTE_DRAFT_MAX_SESSIONS);
+
+  // After 30 days, expired records are swept on sync.
+  t = 50_000_000 + REMOTE_DRAFT_EXPIRE_MS + 1;
+  await drafts.sync(personA, t + 3600_000);
+  assert.equal(drafts.list().length, 0);
+
+  // Another person clears all texts atomically.
+  const dKeep = await sessionDigest('node-1', baseRow);
+  drafts.scheduleEdit(dKeep, 'private to A', 'Build review');
+  await drafts.flushAll();
+  assert.equal(backend.data.texts.size, 1);
+  await drafts.sync(personB, t + 3600_000);
+  assert.equal(backend.data.texts.size, 0);
+  assert.equal(drafts.list().length, 0);
+
+  // Pages and Remote pending sign-out marks use separate keys and never mix even on shared storage.
+  const storage = fakeStorage();
+  assert.notEqual(REMOTE_PENDING_SIGNOUT_KEY, PENDING_SIGNOUT_KEY);
+  recordPendingSignOut({ person: personA, sessionEndsAt: 10_000 }, storage, PENDING_SIGNOUT_KEY);
+  recordPendingSignOut({ person: personB, sessionEndsAt: 20_000 }, storage, REMOTE_PENDING_SIGNOUT_KEY);
+  assert.equal(shouldFinishSignOut(readPendingSignOut(storage, PENDING_SIGNOUT_KEY)!, { person: personA, sessionEndsAt: 10_000 }), true);
+  assert.equal(shouldFinishSignOut(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY)!, { person: personB, sessionEndsAt: 20_000 }), true);
+  clearPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY);
+  assert.equal(readPendingSignOut(storage, REMOTE_PENDING_SIGNOUT_KEY), null);
+  assert.deepEqual(readPendingSignOut(storage, PENDING_SIGNOUT_KEY), { person: personA, sessionEndsAt: 10_000 });
+  drafts.dispose();
+  store.close();
+});
+
+test('arrivedInThread distinguishes messages sent before vs after the send moment', async () => {
+  const mkUser = (key: string, text: string, createdAt?: number): Message => ({
+    key, role: 'user', createdAt, version: '1', blocks: [{ type: 'text', key: 't', text, cut: false }],
+  });
+  const mkAssistant = (key: string, text: string): Message => ({
+    key, role: 'assistant', version: '1', blocks: [{ type: 'text', key: 't', text, cut: false }],
+  });
+  const anchor = await messageKeyDigest('assistant:t1');
+  const before = [mkUser('user:t1', 'continue', 5_000), mkAssistant('assistant:t1', 'done')];
+  assert.equal(await arrivedInThread(before, { text: 'continue', leftAt: 10_000, afterDigest: anchor }), false);
+  assert.equal(await arrivedInThread([mkAssistant('assistant:t2', 'continue')], { text: 'continue', leftAt: 10_000 }), false);
+  assert.equal(await arrivedInThread([mkUser('user:old', 'continue', 9_999)], { text: 'continue', leftAt: 10_000 }), false);
+  assert.equal(await arrivedInThread([mkUser('user:new', 'continue', 10_000)], { text: 'continue', leftAt: 10_000 }), true);
+  assert.equal(await arrivedInThread([...before, mkUser('user:t2', 'continue', 10_100)], { text: 'continue', leftAt: 10_000, afterDigest: anchor }), true);
+  assert.equal(await arrivedInThread([mkUser('user:first', 'hello', 10_100)], { text: 'hello', leftAt: 10_000, wasEmpty: true }), true);
+});
+
