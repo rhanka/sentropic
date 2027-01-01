@@ -104,6 +104,7 @@ describe('lane-pilot scope runner, N3 reaper, supervisor, and doctor', () => {
     const scope = buildLaneScopeArgs({ conductor: 'h-cond', laneName: 'l1', runId: 'r1', maxDurationMs: 60_000, bwrapArgs: ['--ro-bind', '/', '/'] });
     expect(scope.argv).toContain(`--slice=${LANE_SLICE}`);
     expect(scope.argv).toContain('MemoryMax=8G');
+    expect(scope.argv.join(' ')).not.toContain('MemoryHigh');
   });
 
   it('AT-N3: reaps orphaned non-terminal run, cleans lock & runTmp, writes receipt + .done', () => {

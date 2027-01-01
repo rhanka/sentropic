@@ -1,22 +1,18 @@
-# Feature: Share again from the phone, workstation side
+# Feature: First installation of stp and accounts reading
 
 ## Objective
-- [ ] An authorized phone lists the unshared sessions of the workstation, shares them and withdraws them.
-- [ ] The workstation takes every decision; the site only relays.
+- [ ] `stp` names every package it lacks in one message, and `cluster-mesh accounts refresh` shows its progress and keeps a good Codex reading.
 
 ## Scope / Guardrails
-- [x] Work only in `tmp/stp-cli` on branch `feat/remote-phone`, based on `feat/remote-kept-shares`.
-- [x] No docker, npx, dependency installation, build or test run on this machine; GitHub runs them.
-- [x] At most 260 lines of product code; no Python, no longer timeout.
-- [x] Versions, pins and lock files are set by the conductor.
+- [x] Work only in `tmp/stp-cli` on branch `fix/stp-first-install`.
+- [x] No container, dependency installation or push from this workstation.
+- [x] No version number and no lock changes; the conductor sets them.
+- [x] All new text in English, apart from the French words of the accounts listing.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
   - [x] `packages/cluster-mesh/**`
-  - [x] `packages/remote/src/ui/**` (BR-FIX-SCREENS-EX1)
-  - [x] `packages/remote/tests/**` (BR-FIX-SCREENS-EX1)
-  - [x] `apps/instance/**`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -28,43 +24,26 @@
   - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
 
 ## Feedback Loop
-- [x] BR-FIX-SCREENS-EX1 — Conductor order authorizes the phone screen follow-up on the integrated branch. Impact: site UI and regression tests. Rollback: revert the phone screen follow-up commits.
+- [ ] `attention`: the real Codex journals were not opened, so the cause seen in the trial is reproduced from invented lines only.
 
 ## AI Flaky tests
-- [x] No AI test touched.
+- [x] None in scope.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Multi-branch** (the site branch merges into this one before the single pull request).
+- [x] **Mono-branch** (four small corrections of one package).
 
 ## UAT Management (in orchestration context)
-- [ ] One owner trial in preproduction, with the site side.
+- [ ] Repeat the trial from npm in an empty folder after the publication.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Shared types and vector (W1)**
-  - [x] Closed bodies and guards in `src/trunk/phone.ts`, vector `tests/workstation/fixtures/phone-v1.json`.
-  - [x] Tests of the vector and of every shape.
-- [x] **Lot 2 — Permission of one phone (W2)**
-  - [x] One-use code, stored key, fingerprint in `status`, with tests.
-  - [x] Both ceremonies, verified on the workstation, with tests.
-- [x] **Lot 3 — List, grant and withdrawal (W3)**
-  - [x] Phone list, strict batch grant, withdrawal of exact grants.
-- [x] **Lot 4 — Link (W4)**
-  - [x] Numbers and permission of a phone.
-  - [x] Order of a phone: list, share, withdraw.
-  - [x] Dispatch on channel 0, worker guards.
-  - [x] Tests of the permission, the list, the order and the link.
-  - [x] Consumers of the trunk contract listed in the ownership closure.
-  - [x] Suites that verify signatures run in `tests/phone`, in the lanes that install the verifier.
+- [x] **Lot 1 — Lanes**
+  - [x] Remove `MemoryHigh` from the lane scope, keep `MemoryMax=8G`.
+- [ ] **Lot 2 — Codex reading**
+  - [ ] Reproduce a second read that fails after a good one, then correct it.
+- [ ] **Lot 3 — Progress of `accounts refresh`**
+  - [ ] Print each tool as soon as it is read, with the tools still being read.
+- [ ] **Lot 4 — Packages of stp**
+  - [ ] Keep them optional peers; check them all once at start.
 - [ ] **Lot 5 — Final validation**
-  - [x] Draft pull request open, phone suites green on GitHub.
-  - [ ] Root lock and selected fixture lock refreshed by the conductor, then all cluster-mesh jobs green.
-- [ ] **Lot 6 — Phone screen follow-up**
-  - [x] Update the English and French screen copy.
-  - [x] Apply the phone panel state and focus transitions.
-  - [x] Bind the panel and withdrawal controls to the displayed workstation.
-  - [x] Cover panel outcomes and reconnection in the unit suite.
-  - [x] Cover the 390 px phone flow in the browser gate.
-  - [x] Preserve same-workstation steps during reconnect and report unreadable write confirmations as uncertain.
-  - [x] Give the panel the page below 768 px, with aligned rows and plain buttons after a share.
-  - [x] Accept an absent `REMOTE_V1_EXPIRES_AT` in the shared instance while keeping checks on given and empty values.
-  - [x] Serve the account reader from cluster-mesh alone: the h2a server neither lists nor answers it.
+  - [ ] Type checks, unit suites and packaging suites green on GitHub.
+  - [ ] Version, pins and locks set by the conductor.
