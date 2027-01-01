@@ -9,6 +9,12 @@ export const DEFAULT_SCOPES_SUPPORTED: readonly string[] = Object.freeze(['openi
 
 export interface CreateWellKnownRouterOptions {
   additionalGrantTypesSupported?: readonly string[];
+  /**
+   * Opt-in: advertise `client_id_metadata_document_supported`. The host sets this only for a
+   * tier whose allowlist names at least one approved client document; absent or false keeps the
+   * metadata document byte-identical to the legacy one.
+   */
+  clientIdMetadataDocumentSupported?: boolean;
   issuer: string;
   oauthPathPrefix?: string;
   ports: AuthHonoPorts;
@@ -31,18 +37,21 @@ export interface CreateWellKnownRouterOptions {
  * `/.well-known/oauth-authorization-server` (RFC 8414 alias — some clients, e.g. claude.ai,
  * only probe the 8414 path). NO `registration_endpoint` is advertised: Dynamic Client
  * Registration (RFC 7591) is deferred; go-live uses pre-registered static clients.
+ * `client_id_metadata_document_supported` appears only when the host opts in.
  */
 export const buildAuthorizationServerMetadata = (
   issuer: string,
   oauthPrefix: string,
   additionalScopesSupported: readonly string[] = [],
   additionalGrantTypesSupported: readonly string[] = [],
+  clientIdMetadataDocumentSupported = false,
 ): Record<string, unknown> => ({
   authorization_endpoint: `${issuer}${oauthPrefix}/authorize`,
   // RFC 9207 (authorization-response `iss`): advertised so a mix-up-defending client (claude.ai)
   // knows this AS emits, and it can validate, the `iss` parameter on the authorization response.
   authorization_response_iss_parameter_supported: true,
   claims_supported: ['sub', 'aud', 'iss', 'exp', 'iat', 'nonce', 'auth_time', 'acr', 'amr', 'email', 'email_verified', 'name', 'tid'],
+  ...(clientIdMetadataDocumentSupported ? { client_id_metadata_document_supported: true } : {}),
   code_challenge_methods_supported: ['S256'],
   dpop_signing_alg_values_supported: ['EdDSA'],
   end_session_endpoint: `${issuer}${oauthPrefix}/end_session`,
@@ -70,6 +79,7 @@ export const createWellKnownRouter = (options: CreateWellKnownRouterOptions): Ho
     oauthPrefix,
     options.additionalScopesSupported ?? [],
     options.additionalGrantTypesSupported ?? [],
+    options.clientIdMetadataDocumentSupported ?? false,
   );
 
   // OIDC Discovery + the RFC 8414 alias resolve to the identical metadata document.
