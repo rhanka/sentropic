@@ -28,9 +28,11 @@ export const connectionHandler = (options: CreateOAuthRouterOptions, store: OAut
     const session = await resolveOAuthSession(c.req.raw, options.ports);
     if (!session) return oauthJsonError(c, 401, 'login_required', 'A valid user session is required.');
     const body = cut ? await c.req.json<OAuthConnectionKey>().catch(() => null) : null;
+    // A Node server gives every POST a body stream, even an empty one: read it instead of testing that it exists.
+    const unexpected = cut ? '' : await c.req.text();
     if (new URL(c.req.url).search || (cut ? !body || Object.keys(body).length !== 2 ||
         typeof body.client !== 'string' || (body.resource !== null && typeof body.resource !== 'string')
-        : c.req.raw.body !== null)) {
+        : unexpected !== '')) {
       return oauthJsonError(c, 400, 'invalid_request', 'Invalid connection request.');
     }
     if (body) {
