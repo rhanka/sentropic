@@ -67,7 +67,7 @@ it('verifies keys with Mistral before persisting them', async () => {
   await expect(models.importKey('offline')).rejects.toThrow('HTTP 503');
   expect(importKey).not.toHaveBeenCalled();
   await models.importKey(' good ');
-  expect(importKey.mock.calls).toEqual([['good']]);
+  expect(importKey.mock.calls).toEqual([['good', undefined, undefined]]);
   expect(fetch).toHaveBeenLastCalledWith('https://api.mistral.ai/v1/models',
     expect.objectContaining({ headers: { authorization: 'Bearer good' }, redirect: 'error' }));
 });

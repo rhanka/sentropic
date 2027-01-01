@@ -50,14 +50,12 @@ export function createModels(options: ModelsOptions): Models {
       await inventoryAt('https://api.mistral.ai/v1/models', { authorization: `Bearer ${key}` }, 'Mistral', signal);
       signal?.throwIfAborted();
       try {
-        if (signal) await gateway.importKey(key, signal, expiresAt);
-        else await gateway.importKey(key);
+        await gateway.importKey(key, signal, expiresAt);
         signal?.throwIfAborted();
       } catch (cause) {
         const words = connectionText();
         const accounts = await gateway.accounts().catch(() => null);
-        const account = accounts?.[0];
-        const saved = !accounts ? words.saveUnknown : accountNotice(account, words, words.saveNone);
+        const saved = !accounts ? words.saveUnknown : accountNotice(accounts[0], words, words.saveNone);
         throw new ModelProblem(`${connectionFailure(cause, words)} ${saved}`, { cause });
       }
     },
