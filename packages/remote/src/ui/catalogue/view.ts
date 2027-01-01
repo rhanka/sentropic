@@ -242,6 +242,8 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     /** The other sessions that wait for an answer. */
     get waiting() { return entries.filter((entry) => needsYou(entry) && !isActive(entry.nodeId, entry.row.sid)).length; },
     get linked() { return linked(); },
+    /** The workstation whose sessions are on screen, while it is connected. */
+    get node() { return [...published].find(([, slice]) => !slice.offline)?.[0]; },
     /** Whether the site has said what it knows: until then, an empty list means nothing. */
     get announced() { return phase === 'announced'; },
     /** An empty list says nothing while the page says why. */

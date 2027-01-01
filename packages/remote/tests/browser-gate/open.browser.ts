@@ -15,7 +15,7 @@ const title = 'Menu review';
 const station = 'Bureau de Zoé 🌻, au fond du couloir à gauche, côté jardin';
 const sid = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const fr = (key: MessageKey) => messages[key].fr;
-/** On a phone, nothing goes past the side of the screen, and a command shows whole, inside its card. The code of a tool scrolls in its frame. */
+/** On a phone, nothing goes past the side of the screen, and a block shows whole, inside its card. The code of a tool scrolls in its frame. */
 const overflowing = async (page: Page, width = 412) => {
   await page.setViewportSize({ width, height: 900 });
   const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('aside, main, pre, .remote-station')].filter((node) => {
@@ -122,41 +122,17 @@ for (const theme of ['light', 'dark'] as const) {
   test(`should say what to do when no workstation is there, then when it shares no session, ${theme}`, async (t) => {
     const { live, page } = await liveBrowser(t, {}, 'fr-CA', theme);
     const panel = page.locator('.st-empty-state');
-    const commands = panel.locator('pre');
     await page.clock.install();
     await page.reload();
     await panel.getByText(fr('workstation.gone')).waitFor();
     await shoot(page, 'gone');
-    // Like production, this site does not give the reference of the workstation: no command.
     await page.clock.fastForward(GONE_MS);
     await panel.getByText(fr('workstation.late')).waitFor();
-    assert.equal(await commands.count(), 0);
+    assert.equal(await panel.locator('pre, button').count(), 0);
     await shoot(page, 'late');
-    // With every value of a real site, all of the commands can be read on the smallest phone.
-    await page.route('**/api/v1/enrollment/site-connection', (route) => route.fulfill({ json: {
-      endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1', meshId: 'mesh-' + sid, tenantId: 'tenant-' + sid, enrolmentRef: 'enrolment-' + sid + sid,
-    } }));
-    await page.reload();
-    await panel.getByText(fr('workstation.gone')).waitFor();
-    assert.equal(await commands.count(), 0);
-    await page.clock.fastForward(GONE_MS);
-    await panel.getByText(fr('empty.redo')).waitFor();
-    assert.match(await commands.first().innerText(), /H2A_REMOTE_ENROLMENT_REF='[^']+'\s+h2a remote down\s+h2a remote up --confirm up$/);
-    assert.equal(await commands.last().innerText(), "h2a remote on 'SESSION_NAME' --confirm on");
-    for (const width of [412, 360]) {
-      assert.deepEqual(await overflowing(page, width), [], `${width} px`);
-      await page.setViewportSize({ width, height: 900 });
-      const lines = await commands.locator('.remote-option').evaluateAll((options) => options.map((option) => [option.textContent, option.getClientRects().length]));
-      assert.deepEqual(lines, [['--confirm up', 1], ['--confirm on', 1]], `${width} px: no option goes over two lines`);
-    }
-    await shoot(page, 'commands');
-    await page.setViewportSize({ width: 360, height: 780 });
-    await page.screenshot({ path: `/shots/open-${theme}-commands-360.png`, animations: 'disabled' });
-    await commands.last().scrollIntoViewIfNeeded();
-    await page.screenshot({ path: `/shots/open-${theme}-commands-360-end.png`, animations: 'disabled' });
     await workstation(t, live, []);
     await page.locator('aside[slot=side-pane]').getByText(fr('sessions.none')).waitFor();
-    assert.equal(await page.locator('.st-empty-state code').innerText(), "h2a remote on 'SESSION_NAME' --confirm on");
+    await panel.getByText(fr('empty.waiting')).waitFor();
     await shoot(page, 'no-session');
     assert.deepEqual(await overflowing(page), []);
   });

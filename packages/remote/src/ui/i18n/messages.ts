@@ -13,6 +13,49 @@ export const paneSignLabels = {
 // refuses a key without one of them, and `tests/ui-language.test.ts` a visible text written
 // anywhere else under `src/ui`. `{name}` marks a value.
 export const messages = {
+  // Phone authorization and sharing
+  'phone.noKeyEmpty': { en: "No sessions shared. Your workstation can authorize this phone.", fr: "Aucune session partagée. Ton poste peut autoriser ce téléphone." }, 'phone.noKeyEmpty.action': { en: "Authorize this phone", fr: "Autoriser ce téléphone" },
+  'phone.noKey': { en: "Authorize this phone to share more sessions.", fr: "Pour partager d’autres sessions, autorise ce téléphone." }, 'phone.noKey.action': { en: "Authorize this phone", fr: "Autoriser ce téléphone" },
+  'phone.codeForm': { en: "Enter the workstation code. Use it once within 14 days. This command prints a new code on your workstation.", fr: "Entre le code du poste. Il est valable 14 jours et sert une fois. Cette commande affiche un nouveau code sur ton poste." }, 'phone.codeForm.action': { en: "Continue", fr: "Continuer" },
+  'phone.create': { en: "Create an access key just for Remote.", fr: "Crée une clé d’accès réservée à Remote." }, 'phone.create.action': { en: "Create key", fr: "Créer la clé" },
+  'phone.replace': { en: "The new access key will replace the one on your other phone.", fr: "La nouvelle clé d’accès remplacera celle de ton autre téléphone." }, 'phone.replace.action': { en: "Replace key", fr: "Remplacer la clé" },
+  'phone.allowed': { en: "Phone authorized. Fingerprint {f}. You can compare it with h2a remote status on your workstation. The site will receive session names.", fr: "Téléphone autorisé. Empreinte {f}. Compare-la si tu veux avec h2a remote status sur ton poste. Le site recevra les noms des sessions." }, 'phone.allowed.action': { en: "View sessions", fr: "Voir les sessions" },
+  'phone.returning': { en: "Unshared sessions. The site will receive their names.", fr: "Sessions non partagées. Le site recevra leurs noms." }, 'phone.returning.action': { en: "View", fr: "Voir" },
+  'phone.list': { en: "Unshared sessions · {n}. Included in this group · {m}.", fr: "Sessions non partagées · {n}. Incluses dans le groupe · {m}." }, 'phone.list.action': { en: "Share all", fr: "Tout partager" },
+  'phone.individual': { en: "Share these sessions one at a time.", fr: "Partage ces sessions une par une." }, 'phone.individual.action': { en: "Refresh", fr: "Actualiser" },
+  'phone.empty': { en: "No more sessions to share.", fr: "Aucune autre session à partager." }, 'phone.empty.action': { en: "Refresh", fr: "Actualiser" },
+  'phone.success': { en: "Sessions shared · {n}.", fr: "Sessions partagées · {n}." }, 'phone.success.action': { en: "Undo", fr: "Annuler" },
+  'phone.oneShared': { en: "One session shared.", fr: "Une session partagée." }, 'phone.oneShared.action': { en: "Undo", fr: "Annuler" },
+  'phone.shared': { en: "This session is shared.", fr: "Cette session est partagée." }, 'phone.shared.action': { en: "Stop sharing", fr: "Ne plus partager" },
+  'phone.confirmStop': { en: "Stop sharing and leave the session running on your workstation?", fr: "Arrêter le partage et laisser la session ouverte sur ton poste ?" },
+  'phone.withdrawn': { en: "Shares stopped · {n}. Sessions stay open on your workstation.", fr: "Partages arrêtés · {n}. Les sessions restent ouvertes sur ton poste." }, 'phone.withdrawn.action': { en: "Back to sessions", fr: "Retour aux sessions" },
+  'phone.code': { en: "Wrong, used or expired code.", fr: "Code incorrect, déjà utilisé ou expiré." }, 'phone.code.action': { en: "Re-enter code", fr: "Ressaisir le code" },
+  'phone.cancelled': { en: "Verification cancelled or refused.", fr: "Vérification interrompue ou refusée." }, 'phone.cancelled.action': { en: "Try again", fr: "Réessayer" },
+  'phone.browser': { en: "Open this address in Safari or Chrome.", fr: "Ouvre cette adresse dans Safari ou Chrome." }, 'phone.browser.action': { en: "Copy address", fr: "Copier l’adresse" },
+  'phone.signed-out': { en: "Sign in with your access key.", fr: "Connecte-toi avec ta clé d’accès." }, 'phone.signed-out.action': { en: "Sign in", fr: "Se connecter" },
+  'phone.expired': { en: "The request expired.", fr: "La demande a expiré." }, 'phone.expired.action': { en: "Start again", fr: "Recommencer" },
+  'phone.changed': { en: "The list changed. Your request made no changes.", fr: "La liste a changé. Ta demande n’a rien modifié." }, 'phone.changed.action': { en: "View list", fr: "Revoir la liste" },
+  'phone.away': { en: "Your workstation is offline.", fr: "Ton poste n’est plus relié." }, 'phone.away.action': { en: "Try again", fr: "Réessayer" },
+  'phone.automatic': { en: "Enable automatic start on your workstation.", fr: "Active le démarrage automatique sur ton poste." }, 'phone.automatic.action': { en: "Show command", fr: "Voir la commande" },
+  'phone.update-workstation': { en: "Update h2a on your workstation and restart Remote.", fr: "Mets h2a à jour sur ton poste et redémarre Remote." }, 'phone.update-workstation.action': { en: "Try again", fr: "Réessayer" },
+  'phone.update-site': { en: "The Remote site needs an update.", fr: "Le site Remote doit être mis à jour." }, 'phone.update-site.action': { en: "Reload", fr: "Recharger" },
+  'phone.site-ended': { en: "The site expired. Your workstation keeps shares while the connection remains valid.", fr: "Le site a expiré. Ton poste garde les partages tant que la liaison reste valide." }, 'phone.site-ended.action': { en: "Try again", fr: "Réessayer" },
+  'phone.pair-ended': { en: "The connection expired. Reconnect your workstation.", fr: "La liaison a expiré. Relie de nouveau ton poste." }, 'phone.pair-ended.action': { en: "Try again", fr: "Réessayer" },
+  'phone.blocked': { en: "Access blocked. Check Remote on your workstation.", fr: "Accès bloqué. Vérifie Remote sur ton poste." }, 'phone.blocked.action': { en: "Try again", fr: "Réessayer" },
+  'phone.unavailable': { en: "Service unavailable. Check Remote on your workstation.", fr: "Service indisponible. Vérifie Remote sur ton poste." }, 'phone.unavailable.action': { en: "Try again", fr: "Réessayer" },
+  'phone.busy': { en: "A request is already in progress.", fr: "Une demande est déjà en cours." }, 'phone.busy.action': { en: "Try again", fr: "Réessayer" },
+  'phone.large': { en: "Request too large. Use Remote on your workstation.", fr: "Demande trop grande. Utilise Remote sur ton poste." }, 'phone.large.action': { en: "Refresh", fr: "Actualiser" },
+  'phone.bad': { en: "Invalid request.", fr: "Demande invalide." }, 'phone.bad.action': { en: "Start again", fr: "Recommencer" },
+  'phone.uncertain': { en: "Result unknown. Check what is shared before retrying.", fr: "Résultat inconnu. Vérifie les partages avant de réessayer." }, 'phone.uncertain.action': { en: "View list", fr: "Revoir la liste" },
+  'phone.uncertainKey': { en: "Authorization uncertain.", fr: "Autorisation incertaine." }, 'phone.uncertainKey.action': { en: "Check access", fr: "Vérifier l’accès" },
+  'phone.registered': { en: "Registered fingerprint · {f}. You can compare it on your workstation with h2a remote status.", fr: "Empreinte enregistrée · {f}. Tu peux la comparer sur ton poste avec h2a remote status." }, 'phone.registered.action': { en: "Back to sessions", fr: "Retour aux sessions" },
+  'phone.disclosure': { en: "You can control these sessions here. The site receives what is displayed and what you type, secrets included. For conversations it also receives messages and tool activity, past and future.", fr: "Tu peux piloter ces sessions ici. Le site reçoit ce qui s’affiche et ce que tu tapes, secrets compris. Pour les conversations, il reçoit aussi les messages et les actions des outils, passés et futurs." },
+  'phone.counts': { en: "In protected folders · {k} · Excluded · {e} · Others not shown · {o}", fr: "Dans les dossiers protégés · {k} · Exclues · {e} · Autres non affichées · {o}" },
+  'phone.conversation': { en: "{name} · {tool} · Messages visible", fr: "{name} · {tool} · Messages lisibles" },
+  'phone.terminal': { en: "{name} · {tool} · Terminal only", fr: "{name} · {tool} · Terminal seul" },
+  'phone.separate': { en: "Share individually", fr: "À partager séparément" },
+  'phone.share': { en: "Share", fr: "Partager" }, 'phone.shareName': { en: "Share {name}", fr: "Partager {name}" },
+  'phone.openBrowser': { en: "Open in browser", fr: "Ouvrir dans le navigateur" },
   // Header and connection
   'language.label': { en: 'Language', fr: 'Langue' },
   'language.current': { en: 'Language: {code}', fr: 'Langue\u00a0: {code}' },
@@ -167,8 +210,8 @@ export const messages = {
   // An empty list says why, and what to do next.
   'sessions.loading': { en: 'Loading your sessions…', fr: 'Chargement de tes sessions…' },
   'sessions.none': {
-    en: 'Your workstation is connected, but no session is shared. After a restart, they have to be shared again on the workstation.',
-    fr: 'Ton poste est connecté, mais aucune session n’est partagée. Après un redémarrage, il faut les partager de nouveau sur le poste.',
+    en: 'Your workstation is connected, but no session is shared.',
+    fr: 'Ton poste est connecté, mais aucune session n’est partagée.',
   },
   'sessions.lost': { en: 'The sessions from before the interruption are no longer shared.', fr: 'Les sessions d’avant la coupure ne sont plus partagées.' },
   // The open session is not the one of the list any more: the person comes back to the list.
@@ -270,26 +313,11 @@ export const messages = {
   // Empty page
   'empty.resuming': { en: 'The site resumes by itself.', fr: 'Le site reprend seul.' },
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
-  'empty.guide': { en: 'Commands to run on the workstation', fr: 'Commandes à lancer sur le poste' },
-  // The program of the workstation starts empty: it is started first, then each session is shared again, then it opens here.
-  'empty.lines': {
-    en: 'Run these commands in order on your workstation. Run line 1 only once per window.',
-    fr: 'Sur ton poste, exécute ces commandes dans l’ordre. La ligne 1 ne sert qu’une fois par fenêtre.',
-  },
-  'empty.redo': { en: 'If the workstation is not back after one minute, do lines 2 and 3 again.', fr: 'Si le poste n’est pas revenu au bout d’une minute, refais les lignes 2 et 3.' },
-  'empty.shareAgain': {
-    en: 'Once the workstation is back, share each session again, with its native name instead of SESSION_NAME. Then open it here.',
-    fr: 'Une fois le poste revenu, partage de nouveau chaque session, avec son nom d’origine à la place de SESSION_NAME. Ouvre-la ensuite ici.',
-  },
-  'empty.copy': { en: 'Copy', fr: 'Copier' },
-  'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
   'empty.textOf': { en: 'Text written for “{name}”', fr: 'Texte écrit pour «\u00a0{name}\u00a0»' },
   'empty.textKept': { en: 'Could not copy the text written for “{name}”.', fr: 'Impossible de copier le texte écrit pour «\u00a0{name}\u00a0».' },
-  'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
   'empty.open': { en: 'Select a shared session to open its conversation.', fr: 'Sélectionne une session partagée pour ouvrir sa conversation.' },
   'empty.waiting': { en: 'No sessions available', fr: 'Aucune session disponible' },
-  'empty.share': { en: 'On the workstation, run this command for each session, with its native name instead of SESSION_NAME.', fr: 'Sur le poste, lance cette commande pour chaque session, avec son nom d’origine à la place de SESSION_NAME.' },
 
   // Terminal
   'terminal.close': { en: 'Close terminal', fr: 'Fermer le terminal' },

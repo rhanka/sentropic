@@ -7,10 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GONE_MS } from '../src/ui/catalogue/absence.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
-import { restartCommands, shellQuoted } from '../src/ui/catalogue/empty.ts';
-import type { SiteConnection } from '../src/ui/catalogue/empty.ts';
 import type { ConnectionState } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { AUTH_REPROBE_DELAYS_MS, bootstrapRemoteShell } from '../src/ui/shell/app.ts';
@@ -26,20 +23,12 @@ const sessionOk: RemoteShellSessionInfo = {
   userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000,
 };
 
-const siteConnection: SiteConnection = {
+const siteConnection = {
   endpoint: 'wss://remote.example/trunk/v1',
   meshId: 'site-test',
   tenantId: 'tenant-test',
   enrolmentRef: 'enrol-test',
 };
-const restartText = [
-  "export H2A_REMOTE_MESH_ID='site-test'",
-  "export H2A_REMOTE_TENANT_ID='tenant-test'",
-  "export H2A_REMOTE_ENDPOINT='wss://remote.example/trunk/v1'",
-  "export H2A_REMOTE_ENROLMENT_REF='enrol-test'",
-  'h2a remote down',
-  'h2a remote up --confirm up',
-].join('\n');
 
 /** What the site says of itself: it serves, unless a lock or `more` says the contrary. */
 const connState = (latches: readonly ('killed' | 'quarantined')[], more: object = {}) => ({
@@ -741,7 +730,7 @@ test('should drive split-pane visibility from matchMedia(min-width: 48rem) rathe
   assert.equal(listeners.size, 0);
 });
 
-test('AppChrome says that no workstation is there, then copies the command that shares a session, in both languages and without reconnecting', async (t) => {
+test('AppChrome says that no workstation is there, then that no session is, in both languages and without reconnecting', async (t) => {
   const fixture = browserFixture();
   const { root, window } = fixture;
   const { fetchImpl } = makeFetch({
@@ -774,20 +763,7 @@ test('AppChrome says that no workstation is there, then copies the command that 
   assert.equal(main.querySelector('h2')?.textContent, 'Aucun poste connecté.');
   assert.equal(main.querySelector('.st-empty-state__message')?.textContent, messages['workstation.gone'].fr);
   socket.emit({ ...snapshotEnd(1, 'studio', 'a'), partCount: 0, totalRows: 0 });
-  const command = "h2a remote on 'SESSION_NAME' --confirm on";
-  assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, command);
-  assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /nom d’origine/);
   assert.equal(main.querySelector('h2')?.textContent, 'Aucune session disponible');
-  const copied: string[] = [];
-  window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
-  button(main, 'Copier').click();
-  await Promise.resolve();
-  assert.deepEqual(copied, [command]);
-  assert.equal(main.querySelector('[role=status]')?.textContent, 'Commandes copiées');
-  window.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
-  button(main, 'Copier').click();
-  await Promise.resolve();
-  assert.match(main.querySelector('[role=status]')!.textContent!, /manuellement/);
   assert.equal(fixture.sockets.length, 1);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 2, nodeId: 'studio', upserts: [work], removes: [] });
   assert.equal(main.querySelector('h2')?.textContent, 'Sélectionner une session');
@@ -801,60 +777,6 @@ test('AppChrome says that no workstation is there, then copies the command that 
   assert.throws(() => button(main, 'Take control'));
   assert.ok(main.querySelector('#conversation:not([hidden])'));
   assert.equal(socket.sent.filter((frame) => frame.t === 'term.open').length, 1);
-});
-
-test('should build the commands of a workstation that is late from the values that the site gives, and none without all of them', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
-  const { enrolmentRef, ...production } = siteConnection;
-  for (const [answer, commands] of [
-    [{ status: 200, body: siteConnection }, restartText],
-    // Production sends no enrolment reference (src/server/enrollment-routes.ts).
-    [{ status: 200, body: production }, undefined],
-    [{ status: 200, body: { ...siteConnection, meshId: 7 } }, undefined],
-    [{ status: 404 }, undefined],
-    [undefined, undefined],
-  ] as const) {
-    const fixture = desktopFixture();
-    const { fetchImpl } = makeFetch({
-      'GET /auth/session': { status: 200, body: sessionOk },
-      ...(answer && { 'GET /api/v1/enrollment/site-connection': answer }),
-    });
-    const site: typeof fetch = async (input, init) => {
-      if (!answer && String(input).includes('site-connection')) throw new TypeError('Failed to fetch');
-      return fetchImpl(input, init);
-    };
-    const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl: site, connect: fixture.connect, terminal: fixture.terminal });
-    t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
-    const panel = fixture.root.querySelector<HTMLElement>('.st-empty-state')!;
-    const shown = () => [panel.querySelector('.st-empty-state__message')!.textContent, panel.querySelector('pre')?.textContent];
-    fixture.sockets[0].ready();
-    await flow();
-    assert.deepEqual(shown(), [messages['workstation.gone'].en, undefined]);
-    t.mock.timers.tick(GONE_MS);
-    assert.deepEqual(shown(), [messages['workstation.late'].en, commands]);
-    if (!commands) for (const value of ['H2A_', enrolmentRef, ...Object.values(production)]) assert.equal(panel.outerHTML.includes(value!), false, value);
-  }
-});
-
-test('should quote a site value so it cannot break out of the shell quotes', () => {
-  assert.equal(shellQuoted("a'b$(touch pwned)`id`"), "'a'\\''b$(touch pwned)`id`'");
-  assert.equal(shellQuoted('plain-value_1'), "'plain-value_1'");
-  assert.equal(restartCommands({ ...siteConnection, meshId: "x'; rm -rf ~; echo '" })?.join('\n'),
-    restartText.replace("'site-test'", "'x'\\''; rm -rf ~; echo '\\'''"));
-});
-
-test('should refuse a site value with control characters, and give no command when one is missing', () => {
-  assert.equal(shellQuoted('line\nbreak'), undefined);
-  assert.equal(shellQuoted('tab\tvalue'), undefined);
-  assert.equal(shellQuoted('a\u202eb'), undefined);
-  assert.equal(shellQuoted('a\u0085b'), undefined);
-  assert.equal(shellQuoted('a\u2028b'), undefined);
-  assert.equal(shellQuoted(''), undefined);
-  assert.equal(shellQuoted(undefined), undefined);
-  assert.equal(restartCommands(), undefined);
-  for (const key of ['endpoint', 'meshId', 'tenantId', 'enrolmentRef']) {
-    for (const value of [undefined, '', 'x\nbad']) assert.equal(restartCommands({ ...siteConnection, [key]: value }), undefined, key);
-  }
 });
 
 test('should request the site connection again at the next connection', async (t) => {
@@ -875,10 +797,10 @@ test('an empty page says that the site resumes while it holds, and leaves a lock
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
   const [socket] = fixture.sockets;
   socket.ready();
-  app.setSiteConnection(siteConnection);
+  app.siteAnswered();
   const panel = fixture.root.querySelector<HTMLElement>('.st-empty-state')!;
   const list = () => [...fixture.root.querySelectorAll('aside > .st-filterBar [role=status], [data-zone=tree]')].map((node) => node.textContent).join('').trim();
-  /** The title and the words of the panel, then its command. */
+  /** The title and the words of the panel. */
   const shown = () => panel.hidden ? [] : [...panel.querySelectorAll('h2, .st-empty-state__content p, code')].map((node) => node.textContent);
   const free = shown();
   assert.deepEqual(free, [messages['empty.none'].en, messages['workstation.gone'].en]);
@@ -905,7 +827,7 @@ test('an empty page says that the site resumes while it holds, and leaves a lock
   }
   // The workstation is back, and shares nothing yet.
   socket.emit({ ...snapshotEnd(1, 'desk', 'a'), partCount: 0, totalRows: 0 });
-  assert.deepEqual([shown()[0], shown()[2]], ['No sessions available', "h2a remote on 'SESSION_NAME' --confirm on"]);
+  assert.deepEqual(shown(), ['No sessions available', '']);
 });
 
 test('the sessions on screen stay while the site holds or is stopped, and the line above them says what is true', async (t) => {

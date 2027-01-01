@@ -81,6 +81,14 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 #remote-root .remote-text p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 #remote-root aside > .st-filterBar:not(:has(button:not([hidden]), p:not(:empty))) { display: none; }
 #remote-root [slot=empty] h2.st-empty-state__title[tabindex="-1"]:focus { outline: none; }
+/* One column above the shares, or in the empty page. The list under it keeps its place. */
+.remote-phone { display: grid; flex: 1 0 100%; gap: var(--st-spacing-3); grid-template-columns: minmax(0, 1fr); line-height: 1.5; text-align: start; }
+.remote-phone :is(p, pre) { margin: 0; min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.remote-phone .st-field { max-inline-size: none; }
+aside .remote-phone { max-block-size: 55dvh; overflow-y: auto; }
+.remote-withdrawal { display: contents; }
+.remote-withdrawal > .st-button { margin-inline-start: auto; }
+.remote-withdrawal > .remote-confirmation { flex: 1 0 100%; }
 @media (min-width: 768px) {
   #remote-root st-chat-code-workspace[data-rail=false] {
     grid-template-columns: 20rem minmax(0, 1fr);
@@ -95,7 +103,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   #remote-root [slot=empty] .remote-repository-choices > .st-button { white-space: normal; overflow-wrap: anywhere; }
 }
 @media (max-width: 767px) {
-  #remote-root :is(.st-appShell__topChrome, aside > .st-filterBar, [slot=empty], .remote-guide, main.st-appShell) .st-button {
+  #remote-root :is(.st-appShell__topChrome, aside > .st-filterBar, [slot=empty], [slot=header-actions], main.st-appShell) .st-button {
     min-block-size: 44px;
   }
   #remote-root [slot=empty] .remote-repository-choices,

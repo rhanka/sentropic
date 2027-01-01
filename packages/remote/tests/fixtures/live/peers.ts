@@ -5,6 +5,7 @@ import { createHash, sign } from 'node:crypto';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket } from 'ws';
+import type { PhoneRequest } from '#cluster-mesh/trunk';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../../../src/server/jcs-wire.ts';
 import type { ChatEvent } from '../../../src/ui/chat/reader.ts';
 import { storyteller } from '../ui/story.ts';
@@ -33,10 +34,13 @@ function inbox(label: string) {
   };
 }
 
+/** What the workstation answers to the phone: a value, a refusal, or nothing at all. */
+export type PhoneAnswers = (body: PhoneRequest) => Promise<Wire | undefined>;
+
 /** Dials the trunk, shares `sids` and, unless `says` changes, grants every acquire. With `events` it shares one conversation too. `size`: the one of a terminal when it opens. */
 export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[] | null, expected = 'state.active',
   workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = (_sid: string) => ({ cols: 80, rows: 24 }),
-  previousEpoch = 0, clientMeta?: Wire) {
+  previousEpoch = 0, clientMeta?: Wire, phone?: PhoneAnswers) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
   const closed = new Promise<void>(resolve => socket.once('close', () => resolve()));
   t.after(() => socket.terminate());
@@ -133,7 +137,10 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       if (holdReturn && frame.dataB64 === 'DQ==') acknowledgeReturn = acknowledge;
       else acknowledge();
     } else if (frame.t === 'term.in.sync') send({ t: 'term.in.synced', ch, sid, epoch: frame.epoch, syncedThroughInSeq: frame.lastAckedInSeq, evicted: false });
-    else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
+    else if (frame.t === 'x-phone' && phone) {
+      const body = frame.body as PhoneRequest;
+      void phone(body).then((reply) => { if (reply) send({ t: 'x-phone-result', ch: 0, q: frame.q, body: { op: body.op, ...reply } }); });
+    } else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
     else if (frame.t === 'x-sx-options') tellFiles();
     else if (frame.t === 'x-sx-file' && frame.kind === 'piece') {
       const { upload } = frame;

@@ -1,5 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto';
-import { isSxRecord, sessionFileId, SESSION_FILE_TEXT_BYTES } from '#cluster-mesh/trunk';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { isPhoneReply, PHONE_MAX_BYTES, type PhoneCode, type PhoneReply, type PhoneRequest, type PhoneValue, isSxRecord, sessionFileId, SESSION_FILE_TEXT_BYTES } from '#cluster-mesh/trunk';
 import { isRemoteDecision } from '../chat/decisions.ts';
 import type { ChatCommand } from './protocol.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
@@ -209,7 +209,12 @@ interface Cursor {
   bytes: number;
 }
 
+type PhoneSiteCode = PhoneCode | 'signed-out' | 'login' | 'away' | 'update-workstation';
+type PhoneAnswer = { code: PhoneSiteCode } | { value: PhoneValue<PhoneRequest['op']> };
+type PhoneSlot = { cancel: () => void; session: string; expires: number; nonce: string; list?: Pick<PhoneValue<'list'>, 'id'> & { rows: readonly (readonly [string, boolean])[] } };
+
 interface Browser {
+  phoneId?: string;
   session: BrowserSession;
   id: string;
   socket?: BrokerSocket<BrowserFrame>;
@@ -262,6 +267,8 @@ interface Node {
 type Mark = 'channel' | 'list';
 
 interface Link {
+  phoneChecked?: boolean;
+  phoneCall?: { browser: Browser; reply?: (record: Extract<TrunkRecord, { t: 'x-phone-result' }>) => void; cancel?: () => void };
   node: Node;
   socket: BrokerSocket<TrunkFrame>;
   mayOperate: () => boolean;
@@ -502,6 +509,7 @@ function mintConnectionId(): string {
 }
 
 export class RemoteBroker {
+  readonly #phoneSlots = new Map<string, PhoneSlot>();
   readonly #readModel = new CatalogueReadModel();
   readonly #catalogue: CatalogueTrunkServer;
   readonly #nodes = new Map<string, Node>();
@@ -664,6 +672,7 @@ export class RemoteBroker {
       this.#browsers.set(browser.id, browser);
     }
     browser.socket = socket;
+    browser.phoneId = mintConnectionId();
     this.#audit.record('browser-connected', 1, { connectionId: browser.id });
     // §2.4 step 0: the state hint travels before anything else. In restricted
     // mode the owner is still accepted; only `conn.state` and `ctl.recover` follow.
@@ -770,6 +779,7 @@ export class RemoteBroker {
     }
     if (link.quiet) return;
     link.quiet = true;
+    link.phoneCall?.cancel?.();
     this.#audit.record('link-quiet', 1, { nodeId: link.node.attachment.nodeId });
     if (link.node.revision) {
       link.node.revision = ++this.#catalogueRevision;
@@ -804,6 +814,8 @@ export class RemoteBroker {
    */
   invalidateAuthorizations(reason: string): void {
     this.#authorizationFence += 1;
+    for (const key of this.#phoneSlots.keys()) this.#dropPhoneSlot(key);
+    for (const { link } of this.#nodes.values()) link?.phoneCall?.cancel?.();
     for (const browser of this.#browsers.values()) {
       browser.controlGrant = undefined;
       this.#tickets.revokeConnection(browser.id);
@@ -977,6 +989,7 @@ export class RemoteBroker {
   }
 
   logout(siteSessionId: string, expiresAt: number): void {
+    for (const [key, slot] of this.#phoneSlots) if (slot.session === siteSessionId) this.#dropPhoneSlot(key);
     // An HTTP upgrade may already hold verified claims before auth revokes them.
     if (Number.isFinite(expiresAt) && expiresAt > this.#clock.now()) {
       const previous = this.#loggedOutSessions.get(siteSessionId) ?? 0;
@@ -1119,6 +1132,7 @@ export class RemoteBroker {
     return {
       t: 'conn.state',
       ch: 0,
+      ...(!reason && { phone: browser.phoneId }),
       mode: reason === undefined ? 'full' : 'restricted',
       ...(reason && { reason }),
       ...(snap?.persisted && snap.lastStop && { lastStop: snap.lastStop }),
@@ -1555,6 +1569,97 @@ export class RemoteBroker {
       browser.session.siteSessionId === siteSessionId;
   }
 
+  #dropPhoneSlot(key: string): void {
+    this.#phoneSlots.get(key)?.cancel();
+    this.#phoneSlots.delete(key);
+  }
+
+  async phone(session: BrowserSession, connection: string, nodeId: string, body: PhoneRequest, signal: AbortSignal): Promise<PhoneAnswer> {
+    const browser = [...this.#browsers.values()].find(candidate => candidate.phoneId === connection);
+    const socket = browser?.socket, fence = this.#authorizationFence;
+    const signedIn = () => socket && browser?.socket === socket && this.isConnectionLive(browser.id, session.siteSessionId) &&
+      sameScope(session, browser.session) && !this.#loggedOutSessions.has(session.siteSessionId) &&
+      Math.min(session.expiresAt, browser.session.expiresAt) > this.#clock.now() && !signal.aborted;
+    if (!browser || !signedIn()) return { code: 'signed-out' };
+    if (session.passkeyVerified !== true || browser.session.passkeyVerified !== true) return { code: 'login' };
+    const links = [...this.#nodes.values()].flatMap(node => node.link && node.attachment.nodeId === nodeId && sameScope(session, node.attachment) ? [node.link] : []);
+    const link = links.length === 1 ? links[0] : undefined;
+    const status = (): PhoneSiteCode | undefined => {
+      if (!signedIn()) return 'signed-out';
+      const base = this.#base(browser);
+      if (!base.ok && base.reason === 'timebox-expired') return 'site-ended';
+      if (!this.isAuditHealthy()) return 'unavailable';
+      if (!this.#accepting || !base.ok || fence !== this.#authorizationFence || this.#connState(browser).mode !== 'full') return 'blocked';
+      if (!link || link.node.link !== link || link.quiet || !link.catalogueChecked) return 'away';
+      if (!link.mayOperate()) return 'blocked';
+    };
+    const refusal = status();
+    if (refusal || !link) return { code: refusal ?? 'away' };
+    if (link.phoneCall) return { code: 'busy' };
+    if (body.op !== 'check' && !link.phoneChecked) return { code: 'away' };
+    const slotKey = JSON.stringify([session.siteSessionId, link.node.key]);
+    const slot = this.#phoneSlots.get(slotKey);
+    if (body.op === 'allow' || body.op === 'share') {
+      if (!slot || slot.expires <= performance.now() || slot.nonce !== body.args.nonce || !!slot.list !== (body.op === 'share')) return { code: 'expired' };
+      this.#dropPhoneSlot(slotKey);
+    }
+    const selected = body.op === 'share' ? slot?.list?.rows.filter(row => body.args.pick === 'all' ? row[1] : row[0] === body.args.pick) : undefined;
+    if (body.op === 'share' && (!selected?.length || body.args.id !== slot?.list?.id)) return { code: 'bad' };
+    const q = randomUUID(), audit = this.#auditGate;
+    const frame = { t: 'x-phone', ch: 0, q, body } as const;
+    if (recordLength({ ...frame, v: 1, s: Number.MAX_SAFE_INTEGER }) > PHONE_MAX_BYTES) return { code: 'large' };
+    const call: NonNullable<Link['phoneCall']> = link.phoneCall = { browser };
+    const write = body.op === 'allow' || body.op === 'share' || body.op === 'undo';
+    let intent = false, dispatched = false, outcome: 'refused' | 'applied' | 'uncertain' = 'refused';
+    try {
+      if (write && this.#canMutate && !await this.#canMutate()) return { code: 'unavailable' };
+      const beforeIntent = status();
+      if (beforeIntent) return { code: beforeIntent };
+      if (write && (!audit || !(intent = await audit.commitIntent('phone-intent', { opId: q })))) return { code: 'unavailable' };
+      const beforeSend = status();
+      if (beforeSend) return { code: beforeSend };
+      const timeout = body.op === 'check' || body.op === 'begin' ? 10_000 : 30_000;
+      const deadline = performance.now() + timeout;
+      const reply = await new Promise<PhoneReply | undefined>(resolve => {
+        const timer = setTimeout(() => finish(), timeout);
+        const finish = (answer?: PhoneReply) => { clearTimeout(timer); signal.removeEventListener('abort', cancel); resolve(answer); };
+        const cancel = call.cancel = () => finish();
+        signal.addEventListener('abort', cancel, { once: true });
+        call.reply = record => {
+          const answer = record.body;
+          if (record.q !== q || answer.op !== body.op || performance.now() >= deadline || status()) return;
+          if ('value' in answer && ((answer.op === 'share' && !selected?.every((row, i) => row[0] === answer.value.grants[i]?.[0]) ||
+              answer.op === 'share' && answer.value.grants.length !== selected?.length) ||
+              (answer.op === 'undo' && body.op === 'undo' && answer.value.removed > body.args.grants.length))) return;
+          finish(answer);
+        };
+        dispatched = true;
+        try { if (!this.#sendTrunk(link, frame)) cancel(); } catch { cancel(); }
+      });
+      const afterSend = status();
+      if (!reply || afterSend) {
+        outcome = write ? 'uncertain' : 'refused';
+        return { code: write ? 'uncertain' : afterSend ?? (body.op === 'check' ? 'update-workstation' : 'unavailable') };
+      }
+      if ('code' in reply) { if (reply.code === 'uncertain') outcome = 'uncertain'; return { code: reply.code }; }
+      if (reply.op === 'check') link.phoneChecked = true;
+      if (reply.op === 'begin' || reply.op === 'list') {
+        const saved = { session: session.siteSessionId, nonce: reply.value.nonce, expires: performance.now() + 120_000, ...(reply.op === 'list' && { list: { id: reply.value.id, rows: reply.value.rows.map(row => [row[0], row[5]] as const) } }) };
+        this.#dropPhoneSlot(slotKey);
+        const cancel = this.#clock.schedule(120_000, () => this.#dropPhoneSlot(slotKey));
+        this.#phoneSlots.set(slotKey, { ...saved, cancel });
+      }
+      outcome = 'applied';
+      return { value: reply.value };
+    } catch {
+      outcome = write && dispatched ? 'uncertain' : 'refused';
+      return { code: outcome === 'uncertain' ? 'uncertain' : 'unavailable' };
+    } finally {
+      link.phoneCall = undefined;
+      if (intent) audit?.recordOutcome('phone-outcome', { opId: q, outcome });
+    }
+  }
+
   /** The HTTP caller supplies the independently authenticated site session. */
   resolveChatView(session: BrowserSession, chatViewRef: string, sid?: string): ChatView | undefined {
     if (!this.#accepting || !Number.isFinite(session.expiresAt) || session.expiresAt <= this.#clock.now() ||
@@ -1839,6 +1944,10 @@ export class RemoteBroker {
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
+    if (record.t === 'x-phone-result') {
+      if (record.ch === 0 && encodedBytes && encodedBytes <= PHONE_MAX_BYTES && isPhoneReply(record.body)) link.phoneCall?.reply?.(record);
+      return;
+    }
     if (record.t === 'x-sx-summary') {
       if (!link.watching || link.quiet || typeof record.sid !== 'string' ||
           (encodedBytes !== undefined && (!ordinal(encodedBytes, 1) || encodedBytes > CATALOGUE_RECORD_MAX_BYTES))) return;
@@ -3737,6 +3846,7 @@ export class RemoteBroker {
   #dropBrowser(browser: Browser, reason: 'disconnected' | 'protocol-error'): void {
     const socket = browser.socket;
     browser.socket = undefined;
+    for (const { link } of this.#nodes.values()) if (link?.phoneCall?.browser === browser) link.phoneCall.cancel?.();
     browser.controlGrant = undefined;
     this.#tickets.revokeConnection(browser.id);
     browser.catalogue = new BrowserCatalogue();
@@ -3760,6 +3870,7 @@ export class RemoteBroker {
     }
     const socket = browser.socket;
     browser.socket = undefined;
+    for (const { link } of this.#nodes.values()) if (link?.phoneCall?.browser === browser) link.phoneCall.cancel?.();
     browser.controlGrant = undefined;
     this.#tickets.revokeConnection(browser.id);
     for (const channel of [...browser.channels.values()]) this.#remove(channel);
@@ -3770,6 +3881,7 @@ export class RemoteBroker {
 
   #dropLink(link: Link, reason: 'disconnected' | 'protocol-error'): void {
     link.node.link = undefined;
+    link.phoneCall?.cancel?.();
     link.catalogue.disconnect();
     for (const channel of link.channels.values()) {
       if (channel.lease) this.#suspend(channel.lease);
