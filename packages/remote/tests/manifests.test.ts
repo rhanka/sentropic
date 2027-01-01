@@ -108,8 +108,8 @@ function assertWorkload(docs: Manifest[], tier: keyof typeof tiers, namespace: s
   assert.equal(merged.REMOTE_OIDC_CLIENT_ID, 'remote');
   assert.equal(merged.REMOTE_EDGE_CLIENT_IP_MODE, 'unavailable');
   assert.equal(merged.REMOTE_AUDIT_BACKEND, 'postgres');
-  // Option A compensation: the deadline is issued with each activation, at most
-  // 14 days ahead (`tests/activation-render.test.ts`). None is staged here.
+  // The site has no end unless an activation gives it one, at most 14 days
+  // ahead (`tests/activation-render.test.ts`). None is staged here.
   assert.ok(!('REMOTE_V1_EXPIRES_AT' in merged), 'no deadline is staged in the repository');
   assert.match(merged.REMOTE_PINNED_NODE_ID, /^[A-Za-z0-9._-]{1,36}$/u);
   assert.ok(merged.REMOTE_OWNER_USER_ID.length > 0);

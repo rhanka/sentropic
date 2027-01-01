@@ -176,7 +176,7 @@ REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run-$(ENV)
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
 REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/copy-manifests.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
 # Exact pass total, as for the database legs. Update with any test change.
-REMOTE_MANIFEST_EXPECTED_PASS := 122
+REMOTE_MANIFEST_EXPECTED_PASS := 123
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
 # Both functions in one pod (deploy/k8s/joint).
 REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
@@ -433,7 +433,7 @@ render-remote-preprod: check-env
 	trap 'rm -f "$$dir/render.yaml"' EXIT; \
 	printf '%s\n' "REMOTE_OWNER_USER_ID=$$REMOTE_OWNER_USER_ID" "REMOTE_AUTH_ALLOWED_USER_IDS=$$REMOTE_OWNER_USER_ID" \
 		"REMOTE_PINNED_NODE_ID=$$REMOTE_PINNED_NODE_ID" 'REMOTE_UTC_ERROR_BOUND_MS=100' \
-		"REMOTE_V1_EXPIRES_AT=$${REMOTE_V1_EXPIRES_AT:-$$(date -u -d '+7 days' +%FT%TZ)}" > "$$dir/activation.env"; \
+		$${REMOTE_V1_EXPIRES_AT:+"REMOTE_V1_EXPIRES_AT=$$REMOTE_V1_EXPIRES_AT"} > "$$dir/activation.env"; \
 	KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$(or $(TIER),preprod)" "$$dir/activation.env" "$$dir/render.yaml"; \
 	$(REMOTE_GATE_RUN) -e REMOTE_DIGEST --mount "type=bind,source=$$dir,target=/release" $(REMOTE_NODE_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node --disable-warning=ExperimentalWarning scripts/preprod-release.ts'; \
