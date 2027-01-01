@@ -78,7 +78,7 @@ export function containsForbiddenLocalField(value: unknown): boolean {
   return containsKey(value) !== null;
 }
 
-function collectLocalLeakValues(session: H2ASession, socketPath?: string): Set<string> {
+export function collectLocalLeakValues(session: H2ASession, socketPath?: string): Set<string> {
   const blocked = new Set<string>();
   const add = (value: string | undefined): void => {
     if (typeof value === "string" && value.length > 0) {
@@ -158,11 +158,6 @@ export function jcsEscapedLength(value: string): number {
   return bytes;
 }
 
-/** The name of a presence as the catalogue may show it, before its length is bounded for another use. */
-export function screenedPresenceName(presence: H2ASession, socketPath?: string): string | undefined {
-  return sanitizeCatalogueLabel(sanitizePresenceForMirror(presence).name, collectLocalLeakValues(presence, socketPath));
-}
-
 /**
  * Bound a catalogue label to at most 64 UTF-8 bytes and 64 JCS-escaped bytes,
  * truncating on whole Unicode scalars within 61 bytes on both measures plus `…`.
@@ -206,7 +201,7 @@ function hasLeakPattern(value: string, localValues?: ReadonlySet<string>): boole
   return false;
 }
 
-function sanitizeCatalogueLabel(
+export function sanitizeCatalogueLabel(
   value: string | undefined,
   localValues?: ReadonlySet<string>
 ): string | undefined {

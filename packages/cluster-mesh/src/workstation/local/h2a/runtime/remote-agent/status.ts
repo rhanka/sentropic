@@ -163,10 +163,9 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
     : [];
 
   const automaticStart = automaticStartEnabled(env, options.root);
-  const phone = automaticStart ? savedPhoneFingerprint(env) : undefined;
   return {
     automaticStart,
-    ...(phone && { phone }),
+    ...(automaticStart && { phone: savedPhoneFingerprint(env) }),
     ...(!allowlist.ok && { allowlistUnavailable: true }),
     runner: {
       owned: lockOwner !== null,

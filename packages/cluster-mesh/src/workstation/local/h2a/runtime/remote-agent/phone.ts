@@ -152,15 +152,6 @@ export function createPhoneDesk(options: PhoneOptions): PhoneDesk {
     });
   }
 
-  /** Needs no key and no number. */
-  function undo({ grants }: PhoneArgs<"undo">, { check, done, publish }: Call): void {
-    let gone: readonly string[] = [], confirmed = false;
-    try { confirmed = clearShareGrants(grants, options, check, sids => { publish(); gone = sids; }); }
-    finally { for (const sid of gone) options.revokeSession(sid); }
-    if (!confirmed) refuse("uncertain");
-    done({ op: "undo", value: { removed: gone.length } });
-  }
-
   return async (link, body) => {
     const op = (body as { op?: PhoneOp } | null | undefined)?.op as PhoneOp;
     if (!isPhoneReply({ op, code: "bad" })) return; // Not a call this version knows: the site hears nothing.
@@ -187,7 +178,13 @@ export function createPhoneDesk(options: PhoneOptions): PhoneDesk {
         call.done({ op: "check", value: key ? { allowed: true, fingerprint: phoneFingerprint(key) } : { allowed: false } });
       } else if (body.op === "begin") begin(body.args, call);
       else if (body.op === "list") await list(call);
-      else if (body.op === "undo") undo(body.args, call);
+      else if (body.op === "undo") {
+        let gone: readonly string[] = [], confirmed = false;
+        try { confirmed = clearShareGrants(body.args.grants, options, call.check, sids => { call.publish(); gone = sids; }); }
+        finally { for (const sid of gone) options.revokeSession(sid); }
+        if (!confirmed) refuse("uncertain");
+        call.done({ op: "undo", value: { removed: gone.length } });
+      }
       else await spend(body.op, body.args, call);
     } catch (error) {
       if ("nonce" in body.args) numbers.delete(body.args.nonce);

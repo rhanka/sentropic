@@ -13,7 +13,8 @@ import type { RemoteEnvironment } from "../../../remote-setting.js";
 import { listPresenceWithDiagnostics } from "../local-files/presence.js";
 import { pickFreshSessions, type H2ASession } from "../../session.js";
 import { isPhoneName } from "../../../../../trunk/index.js";
-import { boundCatalogueLabel, isInternalCompanionNativeId, sanitizeDisplayScalar, screenedPresenceName } from "./catalogue.js";
+import { sanitizePresenceForMirror } from "../mirror/sanitize.js";
+import { boundCatalogueLabel, collectLocalLeakValues, isInternalCompanionNativeId, sanitizeCatalogueLabel, sanitizeDisplayScalar } from "./catalogue.js";
 import {
   defaultListNativeInventoryForRemote, type RemoteNativeInventory, type RemoteNativeInventoryReader, type RemoteNativeSessionSnapshot
 } from "./catalogue-watch.js";
@@ -195,7 +196,8 @@ function hiddenFromPhone(sid: string, rows: readonly RemoteNativeSessionSnapshot
 
 /** Screened like the catalogue, short, and never a path or the native identifier. */
 function phoneName(owner: RemoteNativeSessionSnapshot, presence: H2ASession | undefined): string | undefined {
-  const name = boundCatalogueLabel(printableName(presence && screenedPresenceName(presence, owner.socketPath)) ?? "");
+  const name = boundCatalogueLabel(printableName(presence && sanitizeCatalogueLabel(sanitizePresenceForMirror(presence).name,
+    collectLocalLeakValues(presence, owner.socketPath))) ?? "");
   return isPhoneName(name) && !/\S[\\/]\S|~[\\/]/.test(name) && ![name, presence?.name].includes(owner.id) ? name : undefined;
 }
 
