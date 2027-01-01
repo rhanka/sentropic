@@ -95,5 +95,6 @@ Keep submitted Pages comments on the installed device until the server confirms 
   - [x] Keep the reader current after an account read and apply committed receipts to the listing.
   - [x] Adopt current generations, persist all request bodies before sending, and handle receipts and refusals.
   - [x] Group waiting comments and restore focus after dismissing sign-out confirmation.
-  - [ ] Cover the reviewed cases through the Pages unit and browser suites.
+  - [x] Cover guard changes, failed writes, unreadable responses, and revoked access in the outbox unit suite.
+  - [ ] Cover the reviewed flows through the Pages browser suite.
   - [ ] Push the corrections and dispatch CI for the corrected head.

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createMemoryBackend, openKeptStore } from '../../site-header/src/kept.ts';
 import {
-  OUTBOX_RETRY_DELAY_MS, createCommentOutbox,
+  OUTBOX_PREFIX, OUTBOX_RETRY_DELAY_MS, createCommentOutbox,
 } from '../shell/svelte/src/outbox.ts';
 import type { PreparedCreate, PreparedReply } from '../shell/svelte/src/reader-comments.ts';
 
@@ -13,13 +13,13 @@ const scope = { tenantId: 'pages-test', workspaceId: 'personal:alice' };
 const resource = { scope, namespace: 'artifacts', kind: 'artifact', id: pageId };
 
 const makeReply = (id: string, text = 'Exact reply text', releaseId = releaseV1): PreparedReply => ({
-  kind: 'reply', pageId, releaseId, scope, resource,
+  kind: 'reply', person, pageId, releaseId, scope, resource,
   threadId: '33333333-3333-4333-8333-333333333333', commentId: id, text,
   commentBody: JSON.stringify({ scope, content: { commentId: id, body: { text } }, idempotencyKey: `comment:${id}:1` }),
 });
 
 const makeCreate = (id: string, text = 'Exact note text', releaseId = releaseV1): PreparedCreate => ({
-  kind: 'create', pageId, releaseId, scope, resource,
+  kind: 'create', person, pageId, releaseId, scope, resource,
   annotationId: '44444444-4444-4444-8444-444444444444',
   threadId: '55555555-5555-4555-8555-555555555555',
   commentId: id, text, quote: 'Quoted passage',
@@ -75,6 +75,70 @@ test('the same bytes and release header are sent the second time for create and 
   outbox.dispose(); kept.close();
 });
 
+test('a failed step-three save leaves the comment waiting without posting it', async () => {
+  const backend = createMemoryBackend();
+  const kept = openKeptStore({ installed: true, backend, channel: null });
+  let commentPosts = 0;
+  const outbox = createCommentOutbox({ kept, isVisible: () => false, fetch: async (input) => {
+    if (String(input).endsWith('/threads')) backend.setRefuseWrites(true);
+    if (String(input).endsWith('/')) commentPosts++;
+    return Response.json({ hash: 'committed' });
+  } });
+  await outbox.sync({ person });
+  assert.equal(await outbox.enqueueAndSend(makeCreate('unsaved'), 'Page'), 'waiting');
+  assert.equal(commentPosts, 0);
+  assert.equal(outbox.snapshot().items[0].commentBody, undefined);
+  assert.equal((await kept.listTexts<{ commentBody?: string }>({ person }))[0].value.commentBody, undefined);
+  outbox.dispose(); kept.close();
+});
+
+test('an unreadable success or a success without a hash leaves the record waiting', async () => {
+  for (const badReply of [() => new Response('unreadable'), () => Response.json({})]) {
+    for (const stage of ['/annotations', '/threads', '/']) {
+      const kept = openKeptStore({ installed: true, backend: createMemoryBackend(), channel: null });
+      const requests: string[] = [];
+      const outbox = createCommentOutbox({ kept, isVisible: () => false, fetch: async (input) => {
+        const path = String(input).slice(String(input).lastIndexOf('/'));
+        requests.push(path);
+        return path === stage ? badReply() : Response.json({ hash: 'committed' });
+      } });
+      await outbox.sync({ person });
+      assert.equal(await outbox.enqueueAndSend(makeCreate('unreadable'), 'Page'), 'waiting');
+      assert.equal(requests.at(-1), stage);
+      assert.equal((await kept.listTexts({ person })).length, 1);
+      outbox.dispose(); kept.close();
+    }
+  }
+});
+
+test('visibility adopts a same-person generation and sends the newly stored list', async () => {
+  const kept = openKeptStore({ installed: true, backend: createMemoryBackend(), channel: null });
+  const sent: string[] = [];
+  const outbox = createCommentOutbox({ kept, fetch: async () => Response.json({ hash: 'ok' }),
+    onSent: (record) => sent.push(record.commentId) });
+  await outbox.sync({ person });
+  await kept.erase();
+  const owner = await kept.syncOwner({ person });
+  assert.ok(owner);
+  const record = { ...makeReply('new-window'), id: 'new-window', person, createdAt: Date.now(), status: 'waiting' };
+  assert.equal(await kept.putText(OUTBOX_PREFIX + record.id, record, { person, generation: owner.generation }), 'written');
+  await outbox.onVisibilityChange(true);
+  assert.deepEqual(sent, [record.id]);
+  assert.equal(outbox.snapshot().hidden, false);
+  outbox.dispose(); kept.close();
+});
+
+test('enqueue refuses a comment prepared for another person', async () => {
+  const kept = openKeptStore({ installed: true, backend: createMemoryBackend(), channel: null });
+  const prepared = makeReply('old-person');
+  const newPerson = 'bbbb2222bbbb2222';
+  const outbox = createCommentOutbox({ kept, fetch: async () => assert.fail('a stale draft must never leave') });
+  await outbox.sync({ person: newPerson });
+  assert.equal(await outbox.enqueueAndSend(prepared, 'Page'), 'stale');
+  assert.deepEqual(await kept.listTexts({ person: newPerson }), []);
+  outbox.dispose(); kept.close();
+});
+
 test('401 clears copies, keeps ids hidden, and resends the same bytes once signed back in', async () => {
   const backend = createMemoryBackend();
   const kept = openKeptStore({ installed: true, backend, channel: null, now: () => 2_000 });
@@ -86,7 +150,7 @@ test('401 clears copies, keeps ids hidden, and resends the same bytes once signe
   };
   const outbox = createCommentOutbox({ kept, fetch: fetchFn, now: () => 2_000, isVisible: () => false });
   await outbox.sync({ person, sessionEndsAt: 9_000_000 });
-  await kept.putCopy('p1', { html: 'kept' }, { person, generation: 1 });
+  backend.data.copies.set('p1', { html: 'kept' });
   const reply = makeReply('c-401');
   assert.equal(await outbox.enqueueAndSend(reply, 'Doc'), 'waiting');
   assert.equal(backend.data.copies.size, 0, '401 erases copies');
@@ -176,6 +240,21 @@ test('400, 403, 404, 413 and unlanded 409 mark refused; 403 and 404 strip title 
   await outbox2.sync({ person, sessionEndsAt: 9_000_000 });
   assert.equal(extra, 0);
   outbox.dispose(); outbox2.dispose(); kept.close();
+});
+
+test('access withdrawn during a conflict read clears the title and quote', async () => {
+  for (const status of [403, 404]) {
+    const kept = openKeptStore({ installed: true, backend: createMemoryBackend(), channel: null });
+    const outbox = createCommentOutbox({ kept, fetch: async (_input, init) =>
+      Response.json({}, { status: init?.method === 'POST' ? 409 : status }) });
+    await outbox.sync({ person });
+    assert.equal(await outbox.enqueueAndSend(makeCreate('conflict'), 'Private title'), 'refused');
+    const [stored] = await kept.listTexts<PreparedCreate & { pageTitle: string }>({ person });
+    assert.equal(stored.value.pageTitle, '');
+    assert.equal(stored.value.quote, undefined);
+    assert.equal(stored.value.text, 'Exact note text');
+    outbox.dispose(); kept.close();
+  }
 });
 
 test('person mismatch on server or changed owner in store hides record without sending', async () => {
