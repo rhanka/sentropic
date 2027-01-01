@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { BASH_TIMEOUT_MS } from './bash.js';
+import { unlocked, type Lock } from './lock.js';
 import type { ClosedSpace } from './closed-space.js';
 import { Refusal } from './folder.js';
 import { defineHand, result } from './hand.js';
 import { runProcess, type ProcessEnd } from './process.js';
 
-export function createCommandHand(root: string, closedSpace: ClosedSpace, path: string | undefined) {
+export function createCommandHand(root: string, closedSpace: ClosedSpace, path: string | undefined, lock: Lock = unlocked) {
   return defineHand({
     name: 'run', verb: 'run', asks: 'command',
-    description: 'Runs a real shell command in the repository sandbox, with no network. Set outside to true only when the task requires host access. Use create to write new files.',
+    description: 'Runs a real shell command in the repository sandbox, with no network. Set outside to true only when the task requires host access. Use create, edit or bash to write files.',
     properties: { command: { type: 'string' }, outside: { type: 'boolean', description: 'Run on the host, outside the sandbox.' } },
     required: ['command'],
     preview({ command, outside }) {
@@ -24,9 +25,9 @@ export function createCommandHand(root: string, closedSpace: ClosedSpace, path: 
       const shell = '/bin/bash', args = ['--noprofile', '--norc', '-c', String(command)];
       const timeoutMs = BASH_TIMEOUT_MS;
       if ((outside === true) !== (verdict.space === 'host')) throw new Refusal('command approval does not match its requested sandbox');
-      const end: ProcessEnd & { readonly notes?: readonly string[] } = outside === true
-        ? await runProcess({ file: shell, args, cwd: root, env: { PATH: path ?? '/usr/bin:/bin' }, timeoutMs, signal, host: true })
-        : await closedSpace.run({ argv: [shell, ...args], network: false, gitWrite: false, timeoutMs, signal });
+      const end: ProcessEnd & { readonly notes?: readonly string[] } = await lock(() => outside === true
+        ? runProcess({ file: shell, args, cwd: root, env: { PATH: path ?? '/usr/bin:/bin' }, timeoutMs, signal, host: true })
+        : closedSpace.run({ argv: [shell, ...args], network: false, gitWrite: false, timeoutMs, signal }), signal);
       const unknown = end.left === 'unknown' ? ' Remaining host processes: unknown.' : '';
       if (end.how === 'stopped') return result('interrupted', 'Command stopped.' + unknown);
       if (end.how === 'timeout') return result('error', 'The command time limit expired.' + unknown);

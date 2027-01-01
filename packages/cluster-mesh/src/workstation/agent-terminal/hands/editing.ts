@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { closeSync, fchmodSync, fsyncSync, linkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import type { Hand } from '../types.js';
+import { unlocked, type Lock } from './lock.js';
 import { unifiedDiff } from './diff.js';
 import { Refusal, at, createExclusive, decode, locate, readAt, readInside, splitPath, withDirectory, type Folder } from './folder.js';
 import { ShownPlans, defineHand, result, sha256, type Args } from './hand.js';
@@ -13,11 +14,13 @@ const MAX_DIFF_LINES = 1_500, MAX_DIFF_BYTES = 128 * 1024;
 
 interface Plan { readonly rel: string; readonly before: string | null; readonly after: string }
 
-/** The diff and its short count, or a refusal when it is too large to be read. */
-function show(rel: string, before: string, after: string): { target: string; detail: string; diff: string } {
+/** The diff and its short count, or a refusal when it is too large to be read. `used` adds up the files of one call. */
+export function show(rel: string, before: string, after: string, used = { lines: 0, bytes: 0 }): { target: string; detail: string; diff: string } {
   const diff = unifiedDiff(before, after);
-  if (diff.added + diff.removed > MAX_DIFF_LINES || byteLength(diff.text) > MAX_DIFF_BYTES) {
-    throw new Refusal(`this change has ${diff.added + diff.removed} lines: more than ${MAX_DIFF_LINES} lines or ${MAX_DIFF_BYTES / 1024} KiB cannot be shown. Make several smaller changes`);
+  used.lines += diff.added + diff.removed;
+  used.bytes += byteLength(diff.text);
+  if (used.lines > MAX_DIFF_LINES || used.bytes > MAX_DIFF_BYTES) {
+    throw new Refusal(`this change has ${used.lines} lines: more than ${MAX_DIFF_LINES} lines or ${MAX_DIFF_BYTES / 1024} KiB cannot be shown. Make several smaller changes`);
   }
   // CRLF on every line is the normal state of a file, not a hidden character.
   const uniform = [before, after].every((text) => !text.includes('\r') || !/(?<!\r)\n|\r(?!\n)/.test(text));
@@ -28,9 +31,9 @@ function show(rel: string, before: string, after: string): { target: string; det
 }
 
 /** Writes beside the target, then moves over it. The descriptor of the folder keeps the write in its place. */
-function write(folder: Folder, plan: Plan): void {
+export function write(folder: Folder, plan: Plan, bash?: { readonly mode?: number; last(dir: number): void }): void {
   const [parent, name] = splitPath(plan.rel), bytes = Buffer.from(plan.after, 'utf8');
-  withDirectory(folder, parent, plan.before === null, (dir) => {
+  withDirectory(folder, parent, plan.before === null && !bash, (dir) => {
     const changed = new Refusal(`${plan.rel} changed since it was shown: read it again`);
     const current = (): number => {
       const { bytes: now, mode } = readAt(dir, name, plan.rel);
@@ -38,16 +41,17 @@ function write(folder: Folder, plan: Plan): void {
       return mode;
     };
     const mode = plan.before === null ? null : current();
-    const temporary = `.stp-${randomBytes(8).toString('hex')}.tmp`, fd = createExclusive(dir, temporary, mode ?? 0o666);
+    const temporary = `.stp-${randomBytes(8).toString('hex')}.tmp`, fd = createExclusive(dir, temporary, mode ?? bash?.mode ?? 0o666);
     try {
       try {
         writeFileSync(fd, bytes);
         if (mode !== null) fchmodSync(fd, mode);
         fsyncSync(fd);
       } finally { closeSync(fd); }
+      bash?.last(dir);
       if (mode === null) linkSync(at(dir, temporary), at(dir, name)); // fails when the file appeared meanwhile
       else { current(); renameSync(at(dir, temporary), at(dir, name)); }
-    } finally { rmSync(at(dir, temporary), { force: true }); }
+    } finally { try { rmSync(at(dir, temporary), { force: true }); } catch { /* the outcome of the write stands */ } }
   });
 }
 
@@ -57,7 +61,7 @@ const text = (args: Args, name: string): string => {
   return value;
 };
 
-export function createEditHand(folder: Folder, ledger: ReadLedger): Hand {
+export function createEditHand(folder: Folder, ledger: ReadLedger, lock: Lock = unlocked): Hand {
   const plans = new ShownPlans<Plan>();
   return defineHand({
     name: 'edit', verb: 'edit', asks: 'edit',
@@ -87,16 +91,16 @@ export function createEditHand(folder: Folder, ledger: ReadLedger): Hand {
       plans.show(args, { rel, before, after });
       return shown;
     },
-    async run(args) {
+    async run(args, _verdict, signal) {
       const plan = plans.take(args);
-      write(folder, plan);
+      await lock(() => write(folder, plan), signal);
       ledger.set(plan.rel, sha256(plan.after));
       return result('ok', `${plan.rel} is changed.`);
     },
   });
 }
 
-export function createCreateHand(folder: Folder, ledger: ReadLedger): Hand {
+export function createCreateHand(folder: Folder, ledger: ReadLedger, lock: Lock = unlocked): Hand {
   const plans = new ShownPlans<Plan>();
   return defineHand({
     name: 'create', verb: 'create', asks: 'edit',
@@ -110,9 +114,9 @@ export function createCreateHand(folder: Folder, ledger: ReadLedger): Hand {
       plans.show(args, { rel: place.rel, before: null, after });
       return shown;
     },
-    async run(args) {
+    async run(args, _verdict, signal) {
       const plan = plans.take(args);
-      write(folder, plan);
+      await lock(() => write(folder, plan), signal);
       ledger.set(plan.rel, sha256(plan.after));
       return result('ok', `${plan.rel} is created.`);
     },
