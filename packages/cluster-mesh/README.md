@@ -1360,7 +1360,8 @@ the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
 - `share <tool> "<name>" <on|off>` controls whether the MCP reader
   shows the real name or only `account N`.
 - `mcp-access <on|off>` gates the read-only `cluster_mesh_accounts`
-  MCP tool (`cluster-mesh accounts mcp` serves it over stdio). When
+  MCP tool. Only `cluster-mesh accounts mcp` serves it, over stdio: the
+  h2a server neither lists nor answers it. When
   access is off, its answer names the command to run:
   `cluster-mesh accounts mcp-access on`.
 - `--json` prints the same snapshot as the text listing, machine

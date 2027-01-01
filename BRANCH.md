@@ -67,3 +67,4 @@
   - [x] Preserve same-workstation steps during reconnect and report unreadable write confirmations as uncertain.
   - [x] Give the panel the page below 768 px, with aligned rows and plain buttons after a share.
   - [x] Accept an absent `REMOTE_V1_EXPIRES_AT` in the shared instance while keeping checks on given and empty values.
+  - [x] Serve the account reader from cluster-mesh alone: the h2a server neither lists nor answers it.

@@ -5,6 +5,7 @@
 - The owner can share sessions again from a phone: a passkey registered with the code of `autostart` signs the exact list shown. A withdrawal of these shares needs no key.
 - `h2a remote status` shows the fingerprint of the phone key.
 - `@simplewebauthn/server` becomes a dependency.
+- The account reader belongs to cluster-mesh alone: `cluster-mesh accounts` and its own MCP server `cluster-mesh accounts mcp` serve it. The h2a server no longer lists or answers `cluster_mesh_accounts`.
 - The `comments` and `feedbacks` modules accept cluster-mesh 0.61.
 
 ## 0.60.0
