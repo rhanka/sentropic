@@ -111,7 +111,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     setText(from, 'empty.textOf', { name });
     const dismiss = () => {
       if (digest) {
-        void Promise.resolve(digest).then((key) => store?.remove(key, text));
+        const drop = (key: string) => {
+          store?.remove(key, text);
+          if (drafts.dismiss(key, text)) chat?.changed();
+        };
+        if (typeof digest === 'string') drop(digest);
+        else void digest.then(drop, () => {});
         returnedTexts.delete(digest);
       }
       item.remove();
@@ -215,14 +220,24 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const seq = ++reconcileSeq;
     if (!store?.isActive() || !store.list().length) return;
     const { rows, complete } = catalogue.keptRows();
+    let failed = false;
     void Promise.all(rows.map(async ({ nodeId, row }) => {
       let digest = rowDigests.get(row);
-      if (!digest) rowDigests.set(row, digest = sessionDigest(nodeId, row));
-      return { nodeId, row, digest: await digest };
+      if (!digest) {
+        digest = sessionDigest(nodeId, row);
+        rowDigests.set(row, digest);
+      }
+      try { return { nodeId, row, digest: await digest }; }
+      catch {
+        if (rowDigests.get(row) === digest) rowDigests.delete(row);
+        failed = true;
+        return null;
+      }
     }))
       .then((resolved) => {
         if (disposed || seq !== reconcileSeq || !store.isActive()) return;
-        const byDigest = new Map(resolved.map((entry) => [entry.digest, entry]));
+        const byDigest = new Map<string, { nodeId: string; row: CatalogueRow; digest: string }>();
+        for (const entry of resolved) if (entry) byDigest.set(entry.digest, entry);
         let hydrated = false;
         let returned = false;
         for (const record of store.list()) {
@@ -231,7 +246,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             const notice = returnedTexts.get(record.digest);
             if (notice) { notice.remove(); returnedTexts.delete(record.digest); returned = true; }
             if (drafts.hydrate(match.nodeId, match.row, record)) hydrated = true;
-          } else if (complete && !returnedTexts.has(record.digest)) {
+          } else if (complete && !failed && !returnedTexts.has(record.digest)) {
             giveBack(record.text, record.title || t(doc, 'sessions.unnamed'), record.digest);
             returned = true;
           }

@@ -205,8 +205,9 @@ export function createKeptDrafts(options: KeptDraftsOptions) {
       REMOTE_DRAFT_PREFIX + record.digest, record, current, REMOTE_DRAFT_MAX_SESSIONS,
       (existing) => guard === current && accepts(existing), signal,
     );
-    if (res !== 'written' || signal?.aborted || guard !== current) return false;
-    records.set(record.digest, record);
+    if (res !== 'written' || guard !== current) return false;
+    const existing = records.get(record.digest);
+    if (!existing || existing.updatedAt <= record.updatedAt) records.set(record.digest, record);
     kept.notifyTextsChanged(current.generation);
     return true;
   };
@@ -216,7 +217,11 @@ export function createKeptDrafts(options: KeptDraftsOptions) {
     const deleted = await kept.deleteText<KeptMessageRecord>(
       REMOTE_DRAFT_PREFIX + digest, current, updatedAt === undefined ? undefined : acceptWrite(updatedAt),
     );
-    if (deleted) kept.notifyTextsChanged(current.generation);
+    if (deleted) {
+      const after = records.get(digest);
+      if (after && (updatedAt === undefined || after.updatedAt <= updatedAt)) records.delete(digest);
+      kept.notifyTextsChanged(current.generation);
+    }
     return deleted;
   };
   async function refresh() {
@@ -256,7 +261,7 @@ export function createKeptDrafts(options: KeptDraftsOptions) {
     async sync(person: string, sessionEndsAt?: number, signal?: AbortSignal) {
       clearDirty(); records.clear();
       if (!kept.isInstalled()) { guard = null; hidden = false; return null; }
-      const synced = await kept.syncOwner({ person, sessionEndsAt });
+      const synced = await kept.syncOwner({ person, sessionEndsAt }, signal);
       if (signal?.aborted) return null;
       if (!synced) { guard = null; hidden = false; return null; }
       guard = { person, generation: synced.generation };
@@ -366,7 +371,7 @@ export function draftBook(
       const stored = hydrate ? options.kept?.get(digest) : undefined;
       if (stored && applyRecord(one, stored)) options.onHydrate?.();
       return digest;
-    });
+    }, (error) => { one.digestPromise = undefined; throw error; });
   const bind = (one: Kept) => {
     const store = options.kept;
     if (!store) return;
@@ -375,20 +380,20 @@ export function draftBook(
       edited(text) {
         if (!store.isActive()) return;
         if (one.digest) store.scheduleEdit(one.digest, text, title(one));
-        else void ensureDigest(one, false).then((d) => store.scheduleEdit(d, text, title(one)));
+        else void ensureDigest(one, false).then((d) => store.scheduleEdit(d, text, title(one)), () => {});
       },
       markLeft(text, afterKey, wasEmpty, signal) {
         if (!store.isActive()) return undefined;
         if (one.digest) return store.markLeft(one.digest, text, title(one), afterKey, wasEmpty, signal);
-        return ensureDigest(one, false).then((d) => store.markLeft(d, text, title(one), afterKey, wasEmpty, signal) ?? false);
+        return ensureDigest(one, false).then((d) => store.markLeft(d, text, title(one), afterKey, wasEmpty, signal) ?? false, () => false);
       },
       settled(outcome, remainingText) {
         if (!store.isActive()) return;
         if (one.digest) store.settle(one.digest, outcome, remainingText, title(one));
-        else void ensureDigest(one, false).then((d) => store.settle(d, outcome, remainingText, title(one)));
+        else void ensureDigest(one, false).then((d) => store.settle(d, outcome, remainingText, title(one)), () => {});
       },
     };
-    if (store.isActive() && !one.digest) void ensureDigest(one, true);
+    if (store.isActive() && !one.digest) void ensureDigest(one, true).catch(() => {});
   };
   return {
     of(nodeId: string, row: CatalogueRow, digest?: string): Drafts {
@@ -428,6 +433,17 @@ export function draftBook(
         if (row && runOf(row) === runOf(one.row)) follow(one, row);
         else if (row || whole) this.forget(nodeId, one.row.sid);
       }
+    },
+    dismiss(digest: string, text: string): boolean {
+      let cleared = false;
+      for (const one of kept.values()) {
+        if (one.digest !== digest || one.conversation.text !== text) continue;
+        one.conversation.text = '';
+        one.conversation.sent = one.conversation.unsure = undefined;
+        one.conversation.restoredDraft = one.conversation.restoredLeft = undefined;
+        cleared = true;
+      }
+      return cleared;
     },
     hasWaiting() {
       return [...kept.values()].some((entry) => entry.conversation.text.trim().length > 0) || options.kept?.hasWaiting() === true;

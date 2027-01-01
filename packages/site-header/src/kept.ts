@@ -254,7 +254,7 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
       try { return (await backend.transaction(['owner'], 'readonly', (tx) => tx.get<KeptOwner>('owner', OWNER_KEY))) ?? null; }
       catch { return null; }
     },
-    async syncOwner(info: { person: string; displayName?: string; sessionEndsAt?: number }) {
+    async syncOwner(info: { person: string; displayName?: string; sessionEndsAt?: number }, signal?: AbortSignal) {
       if (!installed() || !backend.available || needsErase()) return null;
       askPersist();
       try {
@@ -273,7 +273,7 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
             sessionEndsAt: info.sessionEndsAt ?? null, lastSeenAt: Math.max(prev?.lastSeenAt ?? 0, t), generation,
           } satisfies KeptOwner);
           return { generation, changed, copiesCleared, expired };
-        });
+        }, false, signal);
         if (result.changed) broadcast({ type: 'person-changed', generation: result.generation, person: info.person });
         return result;
       } catch { return null; }
@@ -300,7 +300,7 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
       if (!installed() || !backend.available) return;
       try { await backend.transaction(['copies'], 'readwrite', (tx) => tx.clear('copies')); } catch { /* ignore */ }
     },
-    async erase(): Promise<boolean> {
+    async erase(signal?: AbortSignal): Promise<boolean> {
       if (!backend.available && !installed() && !needsErase()) return true;
       markErase(true);
       try {
@@ -313,7 +313,7 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
             person: null, displayName: null, sessionEndsAt: null, lastSeenAt: Math.max(prev?.lastSeenAt ?? 0, now()), generation: next,
           } satisfies KeptOwner);
           return next;
-        }, true);
+        }, true, signal);
         markErase(false);
         broadcast({ type: 'erased', generation });
         return true;

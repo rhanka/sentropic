@@ -289,7 +289,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       const live = [...published].filter(([, slice]) => !slice.offline);
       return {
         rows: live.flatMap(([nodeId, slice]) => [...slice.rows.values()].map((row) => ({ nodeId, row }))),
-        complete: phase === 'announced' && !pending.size && live.every(([, slice]) => !slice.omitted),
+        complete: phase === 'announced' && [...published.values()].some((slice) => !slice.stale) && !pending.size && live.every(([, slice]) => !slice.omitted),
       };
     },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },

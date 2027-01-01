@@ -95,4 +95,5 @@ Keep prepared Remote conversation messages on the installed device across restar
   - [x] Bound kept message writes and check restored messages against their thread.
   - [x] Add regression coverage for draft return and sign-out with unavailable storage.
   - [x] Address the Pages static, Remote browser, and Remote package test failures from CI run 53135042678.
+  - [x] Plumb abort signals into kept erase and owner sync, require a published list for give-back, settle committed writes and mounted erase retries, clear dismissed drafts, and avoid caching failed digests.
   - [ ] Push `feat/remote-kept-message`, dispatch CI and write `FIX-3-OUT.md`.
