@@ -116,7 +116,10 @@ it('revokes the grants of a removed entry', async () => {
   expect(await stored()).not.toEqual([]);
   await start();
   expect(await stored()).toEqual([]);
-  expect(await db.select().from(revokedTokens).where(eq(revokedTokens.clientId, clientId))).toMatchObject([{ jti, userId }]);
+  // One sign-in gives an access token and an identity token.
+  const revoked = await db.select().from(revokedTokens).where(eq(revokedTokens.clientId, clientId));
+  expect(revoked.map((row) => row.userId)).toEqual([userId, userId]);
+  expect(revoked.map((row) => row.jti)).toContain(jti);
   expect(await db.select().from(oauthRefreshTokens).where(eq(oauthRefreshTokens.clientId, clientId)))
     .toMatchObject([{ revokedAt: expect.any(Date), revokedReason: 'client_withdrawn' }]);
   for (const table of [oauthTokens, oauthConsents]) {
