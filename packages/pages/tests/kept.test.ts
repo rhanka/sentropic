@@ -26,11 +26,10 @@ test('person change clears texts and copies atomically, bumps generation, and br
   const a = await store.syncOwner({ person: 'aaaa1111aaaa1111', displayName: 'Alice', sessionEndsAt: t + 3600_000 });
   assert.ok(a && !a.changed && a.generation === 1);
   assert.equal(await store.putText('k1', { body: 'hello' }, { person: 'aaaa1111aaaa1111', generation: a.generation }), 'written');
-  assert.equal(await store.putCopy('p1', { html: 'x' }, { person: 'aaaa1111aaaa1111', generation: a.generation }), 'written');
+  backend.data.copies.set('p1', { html: 'x' });
   const b = await store.syncOwner({ person: 'bbbb2222bbbb2222', displayName: 'Bob', sessionEndsAt: t + 3600_000 });
   assert.ok(b && b.changed && b.copiesCleared && b.generation === 2);
   assert.deepEqual(await store.listTexts({ person: 'bbbb2222bbbb2222' }), []);
-  assert.deepEqual(await store.listCopies({ person: 'bbbb2222bbbb2222' }), []);
   assert.equal(backend.data.texts.size + backend.data.copies.size, 0);
   assert.deepEqual(events.at(-1), { type: 'person-changed', generation: 2, person: 'bbbb2222bbbb2222' });
   store.close();
@@ -43,11 +42,9 @@ test('a late write after an erase leaves nothing in the store', async () => {
   const synced = await store.syncOwner({ person: 'aaaa1111aaaa1111', sessionEndsAt: 9_000_000 });
   assert.ok(synced);
   assert.equal(await store.putText('before', { body: 'old' }, { person: 'aaaa1111aaaa1111', generation: synced.generation }), 'written');
-  const nextGen = await store.erase();
-  assert.equal(nextGen, synced.generation + 1);
-  assert.deepEqual(events.at(-1), { type: 'erased', generation: nextGen });
+  assert.equal(await store.erase(), true);
+  assert.deepEqual(events.at(-1), { type: 'erased', generation: synced.generation + 1 });
   assert.equal(await store.putText('late', { body: 'ghost' }, { person: 'aaaa1111aaaa1111', generation: synced.generation }), 'stale');
-  assert.equal(await store.putCopy('late-copy', { html: 'x' }, { person: 'aaaa1111aaaa1111', generation: synced.generation }), 'stale');
   assert.equal(backend.data.texts.size + backend.data.copies.size, 0);
   store.close();
 });
@@ -63,7 +60,7 @@ test('a browser tab keeps nothing and still erases shared storage on sign-out', 
   assert.ok(synced);
   assert.equal(await app.putText('a1', { body: 'app' }, { person: 'aaaa1111aaaa1111', generation: synced.generation }), 'written');
   assert.deepEqual(await tab.listTexts({ person: 'aaaa1111aaaa1111' }), []);
-  assert.equal(await tab.erase(), synced.generation + 1);
+  assert.equal(await tab.erase(), true);
   assert.equal(backend.data.texts.size, 0);
   assert.equal(await app.putText('after', { body: 'late' }, { person: 'aaaa1111aaaa1111', generation: synced.generation }), 'stale');
   app.close();
@@ -78,7 +75,7 @@ test('clock rollback over 5 minutes and session end clear copies while keeping t
   assert.ok(synced);
   const guard = { person: 'aaaa1111aaaa1111', generation: synced.generation };
   assert.equal(await store.putText('c1', { body: 'keep me' }, guard), 'written');
-  assert.equal(await store.putCopy('p1', { html: 'page' }, guard), 'written');
+  backend.data.copies.set('p1', { html: 'page' });
 
   // Within 5 minutes: copies stay.
   t -= CLOCK_SKEW_MS;
@@ -95,7 +92,7 @@ test('clock rollback over 5 minutes and session end clear copies while keeping t
   assert.equal(backend.data.texts.size, 1);
 
   // Session end reached: copies erased and expired reported, texts kept.
-  assert.equal(await store.putCopy('p2', { html: 'page2' }, guard), 'written');
+  backend.data.copies.set('p2', { html: 'page2' });
   t = 10_060_000;
   const ended = await store.checkState();
   assert.equal(ended?.expired, true);

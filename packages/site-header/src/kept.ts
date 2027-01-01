@@ -2,6 +2,8 @@ export const KEPT_DB_NAME = 'kept';
 export const KEPT_DB_VERSION = 1;
 export const CLOCK_SKEW_MS = 5 * 60 * 1000;
 export const PENDING_SIGNOUT_KEY = 'sentropic:pending-signout';
+const PENDING_ERASE_KEY = 'sentropic:pending-kept-erase';
+const NO_DATABASE = new Error('kept_database_absent');
 const BROADCAST_NAME = 'sentropic-kept';
 const OWNER_KEY = 'current';
 const ALL_STORES = ['owner', 'texts', 'copies'] as const;
@@ -22,8 +24,7 @@ export interface KeptTx {
 }
 export interface KeptBackend {
   readonly available: boolean;
-  exists?(): Promise<boolean>;
-  transaction<T>(stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T): Promise<T>;
+  transaction<T>(stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T, existingOnly?: boolean): Promise<T>;
   close(): void;
 }
 export function isStandaloneApp(): boolean {
@@ -40,10 +41,16 @@ function idbRequest<T>(req: IDBRequest<T>): Promise<T> {
 
 export function createIndexedDbBackend(name = KEPT_DB_NAME): KeptBackend {
   let opened: Promise<IDBDatabase> | undefined;
-  const open = () => opened ??= new Promise<IDBDatabase>((resolve, reject) => {
+  const open = (existingOnly: boolean) => opened ??= new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') return reject(new Error('idb_unavailable'));
-    const req = indexedDB.open(name, KEPT_DB_VERSION);
+    const req = existingOnly ? indexedDB.open(name) : indexedDB.open(name, KEPT_DB_VERSION);
+    let absent = false;
     req.onupgradeneeded = () => {
+      if (existingOnly) {
+        absent = true;
+        req.transaction!.abort();
+        return;
+      }
       const db = req.result;
       for (const store of ALL_STORES) if (!db.objectStoreNames.contains(store)) db.createObjectStore(store);
     };
@@ -52,17 +59,13 @@ export function createIndexedDbBackend(name = KEPT_DB_NAME): KeptBackend {
       db.onversionchange = () => { db.close(); opened = undefined; };
       resolve(db);
     };
-    req.onerror = () => { opened = undefined; reject(req.error ?? new Error('idb_open_failed')); };
+    req.onerror = () => { opened = undefined; reject(absent ? NO_DATABASE : req.error ?? new Error('idb_open_failed')); };
     req.onblocked = () => { opened = undefined; reject(new Error('idb_blocked')); };
   });
   return {
     get available() { return typeof indexedDB !== 'undefined'; },
-    async exists() {
-      if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') return true;
-      try { return (await indexedDB.databases()).some((info) => info.name === name); } catch { return true; }
-    },
-    async transaction<T>(stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T) {
-      const db = await open();
+    async transaction<T>(stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T, existingOnly = false) {
+      const db = await open(existingOnly);
       const tx = db.transaction([...stores], mode);
       const done = new Promise<void>((resolve, reject) => {
         tx.oncomplete = () => resolve();
@@ -169,6 +172,7 @@ export interface KeptStoreOptions {
   channel?: KeptChannel | null;
   now?: () => number;
   persist?: () => Promise<boolean>;
+  storage?: Storage | null;
 }
 
 export function openKeptStore(options: KeptStoreOptions = {}) {
@@ -176,6 +180,18 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
     : options.installed === undefined ? isStandaloneApp : () => options.installed as boolean;
   const backend = options.backend ?? createIndexedDbBackend();
   const now = options.now ?? Date.now;
+  const storage = options.storage === undefined ? defaultStorage() : options.storage;
+  let pendingErase = false;
+  const needsErase = () => {
+    try { return pendingErase || storage?.getItem(PENDING_ERASE_KEY) === '1'; } catch { return pendingErase; }
+  };
+  const markErase = (pending: boolean) => {
+    pendingErase = pending;
+    try {
+      if (pending) storage?.setItem(PENDING_ERASE_KEY, '1');
+      else storage?.removeItem(PENDING_ERASE_KEY);
+    } catch { /* The current window still keeps the pending flag. */ }
+  };
   let persisted = false;
   let channel: KeptChannel | null = options.channel === undefined ? null : options.channel;
   if (options.channel === undefined && typeof BroadcastChannel !== 'undefined') {
@@ -191,7 +207,7 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
   const ownerMatches = (cur: KeptOwner | undefined, guard: { person: string; generation?: number }) =>
     !!cur && cur.person === guard.person && (guard.generation === undefined || cur.generation === guard.generation);
   const putEntry = async <T>(store: 'texts' | 'copies', key: string, value: T, guard: KeptGuard, maxCount?: number): Promise<KeptWriteResult> => {
-    if (!installed() || !backend.available) return 'refused';
+    if (!installed() || !backend.available || needsErase()) return 'refused';
     try {
       return await backend.transaction(['owner', store], 'readwrite', async (tx) => {
         if (!ownerMatches(await tx.get<KeptOwner>('owner', OWNER_KEY), guard)) return 'stale';
@@ -202,7 +218,7 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
     } catch { return 'refused'; }
   };
   const listEntries = async <T>(store: 'texts' | 'copies', guard: { person: string; generation?: number }) => {
-    if (!installed() || !backend.available) return [] as Array<{ key: string; value: T }>;
+    if (!installed() || !backend.available || needsErase()) return [] as Array<{ key: string; value: T }>;
     try {
       return await backend.transaction(['owner', store], 'readonly', async (tx) =>
         ownerMatches(await tx.get<KeptOwner>('owner', OWNER_KEY), guard) ? tx.entries<T>(store) : []);
@@ -211,13 +227,14 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
 
   return {
     isInstalled: () => installed(),
+    needsErase,
     async owner(): Promise<KeptOwner | null> {
-      if (!installed() || !backend.available) return null;
+      if (!installed() || !backend.available || needsErase()) return null;
       try { return (await backend.transaction(['owner'], 'readonly', (tx) => tx.get<KeptOwner>('owner', OWNER_KEY))) ?? null; }
       catch { return null; }
     },
     async syncOwner(info: { person: string; displayName?: string; sessionEndsAt?: number }) {
-      if (!installed() || !backend.available) return null;
+      if (!installed() || !backend.available || needsErase()) return null;
       askPersist();
       try {
         const result = await backend.transaction(ALL_STORES, 'readwrite', async (tx) => {
@@ -241,7 +258,7 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
       } catch { return null; }
     },
     async checkState() {
-      if (!installed() || !backend.available) return null;
+      if (!installed() || !backend.available || needsErase()) return null;
       try {
         return await backend.transaction(['owner', 'copies'], 'readwrite', async (tx) => {
           const prev = await tx.get<KeptOwner>('owner', OWNER_KEY);
@@ -262,11 +279,9 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
       if (!installed() || !backend.available) return;
       try { await backend.transaction(['copies'], 'readwrite', (tx) => tx.clear('copies')); } catch { /* ignore */ }
     },
-    async erase(): Promise<number> {
-      if (!backend.available || (!installed() && backend.exists && !(await backend.exists()))) {
-        broadcast({ type: 'erased', generation: 1 });
-        return 1;
-      }
+    async erase(): Promise<boolean> {
+      if (!backend.available && !installed() && !needsErase()) return true;
+      markErase(true);
       try {
         const generation = await backend.transaction(ALL_STORES, 'readwrite', async (tx) => {
           const prev = await tx.get<KeptOwner>('owner', OWNER_KEY);
@@ -277,15 +292,18 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
             person: null, displayName: null, sessionEndsAt: null, lastSeenAt: Math.max(prev?.lastSeenAt ?? 0, now()), generation: next,
           } satisfies KeptOwner);
           return next;
-        });
+        }, true);
+        markErase(false);
         broadcast({ type: 'erased', generation });
-        return generation;
-      } catch { broadcast({ type: 'erased', generation: 1 }); return 1; }
+        return true;
+      } catch (error) {
+        if (error !== NO_DATABASE) return false;
+        markErase(false);
+        return true;
+      }
     },
     putText: <T>(key: string, value: T, guard: KeptGuard, maxCount?: number) => putEntry('texts', key, value, guard, maxCount),
-    putCopy: <T>(key: string, value: T, guard: KeptGuard) => putEntry('copies', key, value, guard),
     listTexts: <T>(guard: { person: string; generation?: number }) => listEntries<T>('texts', guard),
-    listCopies: <T>(guard: { person: string; generation?: number }) => listEntries<T>('copies', guard),
     async deleteText(key: string, guard: KeptGuard): Promise<boolean> {
       if (!installed() || !backend.available) return false;
       try {
