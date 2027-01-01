@@ -295,7 +295,12 @@ export class FileGatewayStateStore implements GatewayStateStore {
       let raw = '';
       try { raw = (await fsReadFile(entryPath)) as string; } catch { continue; }
       let owner: LockIdentity = {};
-      try { owner = JSON.parse(raw) ?? {}; } catch { /* incomplete claim */ }
+      try { owner = JSON.parse(raw) ?? {}; } catch { /* incomplete artifact */ }
+      if (owner.pid === undefined) {
+        // A writer can have created the file without writing its identity yet.
+        const pid = /^(\d+)\.[^.]+\.(?:claim|staging)$/.exec(entry.slice(name.length + 1))?.[1];
+        if (pid !== undefined) owner = { pid: Number(pid) };
+      }
       if (await lockAlive(owner, boot).catch(() => true)) continue;
       await fsUnlink(entryPath).catch(() => undefined);
     }

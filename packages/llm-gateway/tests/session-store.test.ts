@@ -66,6 +66,35 @@ it('prunes expired and revoked sessions on disk while retaining sessions referen
 });
 
 describe('FileGatewayStateStore', () => {
+  it('returns a conflict when a winner sweeps while a contender is writing its claim', async () => {
+    const { open, readdir, rm } = await import('node:fs/promises');
+    const dir = freshDir();
+    const options = { stateDir: dir, keyring: keyringFor(dekFor('claim-sweep')) };
+    const winner = new FileGatewayStateStore(options);
+    let releaseWinner: (() => Promise<void>) | undefined;
+    const contender = new FileGatewayStateStore({
+      ...options,
+      fsOps: {
+        writeFile: async (path, data) => {
+          const claim = await open(path as string, 'wx', 0o600);
+          try {
+            releaseWinner = await winner.claimWriter();
+            await claim.writeFile(data);
+          } finally {
+            await claim.close();
+          }
+        },
+      },
+    });
+    try {
+      await expect(contender.claimWriter()).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(await readdir(dir)).toEqual(['.host-lock']);
+    } finally {
+      await releaseWinner?.();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('refuses an authenticated snapshot with invalid state namespaces', async () => {
     const { writeFile } = await import('node:fs/promises');
     for (const field of ['sessions', 'receipts', 'affinities']) {

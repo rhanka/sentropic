@@ -3,6 +3,7 @@
 ## 0.26.6
 
 - Support stp account import over the authenticated local control socket and bound session and idle-service lifetimes.
+- Preserve in-progress lock claims during cleanup so competing writers receive `CONFLICT`.
 
 ## 0.26.5
 
