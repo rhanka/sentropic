@@ -47,5 +47,5 @@
 - [x] **Lot 3 — Tests**
   - [x] New `packages/pages/tests/installability.test.ts`: manifest valid and served with its type to a signed-out visitor (shell render needs no actor), icons exist with real size and under 20 KB, head tags on the list and absent on a page, `/raw` unchanged (no shell file serves there).
   - [x] Syntax check with `node --check --experimental-strip-types`; `make scope-check` before each commit.
-- [ ] **Lot 4 — PR**
-  - [ ] One DRAFT pull request (at most 4 pushes), read its CI run and correct real failures; never merge.
+- [x] **Lot 4 — PR**
+  - [x] One DRAFT pull request (at most 4 pushes), read its CI run and correct real failures; never merge.
