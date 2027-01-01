@@ -1,69 +1,89 @@
-# Feature: Share again from the phone, workstation side
+# Feature: Pages — kept comments (increment 1)
 
 ## Objective
-- [ ] An authorized phone lists the unshared sessions of the workstation, shares them and withdraws them.
-- [ ] The workstation takes every decision; the site only relays.
+Keep submitted Pages comments on the installed device until the server confirms them, enforce person matching on comment requests, and support offline sign-out cleanup.
 
 ## Scope / Guardrails
-- [x] Work only in `tmp/stp-cli` on branch `feat/remote-phone`, based on `feat/remote-kept-shares`.
-- [x] No docker, npx, dependency installation, build or test run on this machine; GitHub runs them.
-- [x] At most 260 lines of product code; no Python, no longer timeout.
-- [x] Versions, pins and lock files are set by the conductor.
+- Scope limited to increment 1 in `packages/site-header` (private) and `packages/pages` (private).
+- No migration, no published package changed, no version raised, no service worker, no kept page, nothing in `packages/remote`, no new screen.
+- Do not touch `packages/pages/shell/svelte/src/selection/**` or `packages/pages/core/src/review/anchor.ts`.
+- Work in isolated worktree `tmp/stp-engines` on branch `feat/pages-kept-comments` from `origin/feat/remote-phone`.
+- Atomic commits under 150 lines via `make -s commit MSG="..."` after separate `git add`.
+- All code, comments, commits and PR text in English; user-facing copy in French and English per design section 6.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `BRANCH.md`
-  - [x] `packages/cluster-mesh/**`
-  - [x] `packages/remote/src/ui/**` (BR-FIX-SCREENS-EX1)
-  - [x] `packages/remote/tests/**` (BR-FIX-SCREENS-EX1)
-  - [x] `apps/instance/**`
-- [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-  - [x] `plan/NN-BRANCH_*.md`
-- [x] **Conditional Paths**:
-  - [x] `package-lock.json` (conductor only)
-- [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop before a conditional edit.
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `packages/site-header/package.json`
+  - `packages/site-header/src/kept.ts`
+  - `packages/pages/server/router.ts`
+  - `packages/pages/server/comments/comments.ts`
+  - `packages/pages/shell/svelte/src/api.ts`
+  - `packages/pages/shell/svelte/src/outbox.ts`
+  - `packages/pages/shell/svelte/src/reader-comments.ts`
+  - `packages/pages/shell/svelte/src/Reader.svelte`
+  - `packages/pages/shell/svelte/src/App.svelte`
+  - `packages/pages/shell/svelte/src/style.css`
+  - `packages/pages/tests/kept.test.ts`
+  - `packages/pages/tests/comment-outbox.test.ts`
+  - `packages/pages/tests/comments-person-header.test.ts`
+  - `packages/pages/tests/kept-comments-browser.test.ts`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+  - `packages/pages/shell/svelte/src/selection/**`
+  - `packages/pages/core/src/review/anchor.ts`
+  - `packages/remote/**`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql`
+  - `.github/workflows/**`
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
 
 ## Feedback Loop
-- [x] BR-FIX-SCREENS-EX1 — Conductor order authorizes the phone screen follow-up on the integrated branch. Impact: site UI and regression tests. Rollback: revert the phone screen follow-up commits.
+- No active blockers.
 
 ## AI Flaky tests
-- [x] No AI test touched.
+- Not applicable (no AI tests in scope).
 
 ## Orchestration Mode (AI-selected)
-- [x] **Multi-branch** (the site branch merges into this one before the single pull request).
+- [x] **Mono-branch + cherry-pick** (single focused increment on one branch)
+- [ ] **Multi-branch**
+- Rationale: Increment 1 is a single tightly coupled feature slice owned by one builder.
 
 ## UAT Management (in orchestration context)
-- [ ] One owner trial in preproduction, with the site side.
+- UAT runs on preproduction phone (iPhone and Android installed app) after CI passes.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Shared types and vector (W1)**
-  - [x] Closed bodies and guards in `src/trunk/phone.ts`, vector `tests/workstation/fixtures/phone-v1.json`.
-  - [x] Tests of the vector and of every shape.
-- [x] **Lot 2 — Permission of one phone (W2)**
-  - [x] One-use code, stored key, fingerprint in `status`, with tests.
-  - [x] Both ceremonies, verified on the workstation, with tests.
-- [x] **Lot 3 — List, grant and withdrawal (W3)**
-  - [x] Phone list, strict batch grant, withdrawal of exact grants.
-- [x] **Lot 4 — Link (W4)**
-  - [x] Numbers and permission of a phone.
-  - [x] Order of a phone: list, share, withdraw.
-  - [x] Dispatch on channel 0, worker guards.
-  - [x] Tests of the permission, the list, the order and the link.
-  - [x] Consumers of the trunk contract listed in the ownership closure.
-  - [x] Suites that verify signatures run in `tests/phone`, in the lanes that install the verifier.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Read `CLAUDE.md`, `rules/MASTER.md`, `DECISIONS.md`, and `DESIGN.md` sections 1, 2, 4, 5, 6, 8.
+  - [x] Confirm worktree `tmp/stp-engines` on `feat/pages-kept-comments` via `harness check branch`.
+  - [x] Validate scope boundaries and create `BRANCH.md` from `plan/BRANCH_TEMPLATE.md`.
+
+- [ ] **Lot 1 — Server person mark and session end**
+  - [ ] Return `person` and `sessionEndsAt` from `GET /auth/me` in `packages/pages/server/router.ts`.
+  - [ ] Refuse `/api/comments/**` requests carrying a mismatched `x-pages-person` header before any write in `packages/pages/server/router.ts` and `packages/pages/server/comments/comments.ts`.
+  - [ ] Add `packages/pages/tests/comments-person-header.test.ts`.
+
+- [ ] **Lot 2 — Shared kept storage module**
+  - [ ] Create `packages/site-header/src/kept.ts` and export `./kept` in `packages/site-header/package.json`.
+  - [ ] Implement installed-mode guard, transactional generation guard, clock rollback and session end checks, `BroadcastChannel` notifications, IndexedDB and memory backends, and offline sign-out mark helpers.
+  - [ ] Add `packages/pages/tests/kept.test.ts`.
+
+- [ ] **Lot 3 — Pages comment outbox and reader comments client**
+  - [ ] Update `packages/pages/shell/svelte/src/api.ts` with `person`, `sessionEndsAt`, and logout request helper.
+  - [ ] Update `packages/pages/shell/svelte/src/reader-comments.ts` to send `x-pages-person` and prepare exact create/reply payloads.
+  - [ ] Create `packages/pages/shell/svelte/src/outbox.ts` storing exact request bodies and release header, handling all response statuses, 409 check, 7-day/30-day/50-comment limits, and retry triggers.
+  - [ ] Add `packages/pages/tests/comment-outbox.test.ts`.
+
+- [ ] **Lot 4 — Shell UI integration and browser tests**
+  - [ ] Wire outbox submit, 401 handling, and person change handling in `packages/pages/shell/svelte/src/Reader.svelte`.
+  - [ ] Wire outbox lifecycle, waiting/refused alerts, copy/delete actions, and offline sign-out flow with confirmation in `packages/pages/shell/svelte/src/App.svelte` and `packages/pages/shell/svelte/src/style.css`.
+  - [ ] Add `packages/pages/tests/kept-comments-browser.test.ts`.
+
 - [ ] **Lot 5 — Final validation**
-  - [x] Draft pull request open, phone suites green on GitHub.
-  - [ ] Root lock and selected fixture lock refreshed by the conductor, then all cluster-mesh jobs green.
-- [ ] **Lot 6 — Phone screen follow-up**
-  - [x] Update the English and French screen copy.
-  - [x] Apply the phone panel state and focus transitions.
-  - [x] Bind the panel and withdrawal controls to the displayed workstation.
-  - [x] Cover panel outcomes and reconnection in the unit suite.
-  - [x] Cover the 390 px phone flow in the browser gate.
-  - [x] Preserve same-workstation steps during reconnect and report unreadable write confirmations as uncertain.
-  - [x] Give the panel the page below 768 px, with aligned rows and plain buttons after a share.
-  - [x] Accept an absent `REMOTE_V1_EXPIRES_AT` in the shared instance while keeping checks on given and empty values.
+  - [ ] Verify scope via `harness check scope`.
+  - [ ] Push `feat/pages-kept-comments` and open draft PR targeting `feat/remote-phone`.
+  - [ ] Record CI run number and report in `BUILD-1-OUT.md`.
