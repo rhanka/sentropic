@@ -4,6 +4,7 @@ import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, 
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
+import type { BashPackage } from '../../../../src/workstation/agent-terminal/hands/bash-port.js';
 import { createClosedSpace, type ClosedSpaceOptions } from '../../../../src/workstation/agent-terminal/hands/closed-space.js';
 import { createCommandHand } from '../../../../src/workstation/agent-terminal/hands/command.js';
 import { createApprover } from '../../../../src/workstation/agent-terminal/approval/index.js';
@@ -222,7 +223,7 @@ describe('stp hands: what the closed space opens', () => {
 
   it('registers bash and only prepares the Git closed space on demand', async () => {
     const { base, root, home } = scratch(), { bwrap, argsFile } = fakeBwrap(base);
-    const session = createHands({ folder: root, canAct: true, closedSpace: { bwrap, home, env: { PATH: process.env['PATH'], HOME: home }, policy: DEFAULT_WORKSTATION_POLICY } });
+    const session = createHands({ folder: root, canAct: true, bash: {} as BashPackage, closedSpace: { bwrap, home, env: { PATH: process.env['PATH'], HOME: home }, policy: DEFAULT_WORKSTATION_POLICY } });
     expect(session.hands.map(({ name }) => name)).toEqual(expect.arrayContaining(['bash', 'git']));
     expect(existsSync(argsFile)).toBe(false);
   });
