@@ -188,6 +188,11 @@ CI builds, tests and publishes it on `main`; deployments name its digest. CI no 
 separate Remote or Joint image. The lines below describe the former separate image, which a site
 may still run until its next release.
 
+For a site on `sentropic-api`, render the release with `apps/instance/deploy/render.mjs`
+(`--tier`, `--digest`, `--values`, `--out`) and follow its [operator guide](../../../apps/instance/deploy/OPERATOR.md#release-and-rollback).
+Its pod runs Remote and Pages together: both move to the new image, and both go back together with the
+whole former `rollout.yaml`. `render-remote-preprod` below accepts only the former separate image.
+
 - Repository: `ghcr.io/rhanka/sentropic-apps-remote`, deployed by digest only.
 - Build base: `ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd`.
 - Runtime base: `ghcr.io/rhanka/base/node:26@sha256:5b1f222ce36091f57c82023e7c0b45ecdd24f28c72d40879e4f61c2f169ef5f5`.
