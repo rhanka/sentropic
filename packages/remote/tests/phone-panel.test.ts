@@ -187,7 +187,9 @@ test('a passkey verified across reconnect checks the new connection and shows th
   await settled();
   assert.deepEqual(page.requests, [['check', original], ['list', original], ['check', replacement], ['share', replacement]]);
   assert.equal(page.says(), messages['phone.oneShared'].en);
-  assert.equal(page.main()[0].textContent, messages['phone.success.action'].en);
+  assert.deepEqual([...page.phone.panel.querySelectorAll('button')].map(button => [button.textContent, button.classList.contains('st-button--secondary')]),
+    [[messages['phone.success.action'].en, true], [messages['phone.changed.action'].en, true]]);
+  assert.equal(page.main().length, 0, 'nothing invites to undo what was just shared');
   assert.equal(page.phone.ready, true);
 });
 

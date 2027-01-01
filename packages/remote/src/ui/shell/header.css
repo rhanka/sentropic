@@ -87,6 +87,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 .remote-phone .st-field { max-inline-size: none; }
 .remote-phone :is(.remote-phone-copy, #phone-code-format):empty { display: none; }
 aside .remote-phone { max-block-size: 55dvh; overflow-y: auto; }
+.remote-phone-row > div { display: contents; }
 .remote-withdrawal { display: contents; }
 .remote-withdrawal > .st-button { margin-inline-start: auto; }
 .remote-withdrawal > .remote-confirmation { flex: 1 0 100%; }
@@ -105,6 +106,10 @@ aside .remote-phone { max-block-size: 55dvh; overflow-y: auto; }
 }
 @media (max-width: 767px) {
   #remote-root .remote-phone :is(.st-button, input) { min-block-size: 44px; }
+  /* What a session is at the left, its button at the right: a long name wraps, and the button stays. */
+  .remote-phone .remote-phone-row { flex-wrap: nowrap; align-items: center; }
+  .remote-phone-row > div { display: block; flex: 1 1 0; min-inline-size: 0; }
+  .remote-phone-row > .st-button { flex: none; }
   #remote-root :is(.st-appShell__topChrome, aside > .st-filterBar, [slot=empty], [slot=header-actions], main.st-appShell) .st-button {
     min-block-size: 44px;
   }

@@ -107,15 +107,17 @@ export function phonePanel(doc: Document, send: typeof fetch, changed: () => voi
   function show(screen: Screen, next: () => void, { values, main = `${screen}.action` as MessageKey, before = [], after = [], others = [], keep = false }: More = {}) {
     if (working && runningRevision !== targetRevision) return;
     const focused = held || panel.contains(doc.activeElement), bar = make('div', 'st-filterBar'), undoing = make('div', 'st-filterBar remote-receipt');
+    const done = screen === 'phone.success' || screen === 'phone.oneShared';
     [view, keeps] = [screen, keep];
     const tap = (next: () => void) => () => {
       if (working) return;
       said.focus({ preventScroll: true });
       next();
     };
-    action(bar, main, tap(next), 'primary');
+    // After a share the way back is a plain button: nothing invites to it.
+    action(bar, main, tap(next), done ? 'secondary' : 'primary');
     for (const [key, other] of others) action(bar, key, tap(other));
-    if (receipt && screen !== 'phone.success' && screen !== 'phone.oneShared') {
+    if (receipt && !done) {
       undoing.append(says(receipt.length === 1 ? 'phone.oneShared' : 'phone.success', { n: receipt.length }));
       action(undoing, 'phone.success.action', tap(undo));
     }
@@ -200,9 +202,10 @@ export function phonePanel(doc: Document, send: typeof fetch, changed: () => voi
       show(receipt.length === 1 ? 'phone.oneShared' : 'phone.success', undo, { values: { n: receipt.length }, others: [['phone.changed.action', list]] });
     }, list);
     const lines = rows.map(([sid, , , tool, kind, bulk, name]) => {
-      const line = make('div', 'st-filterBar');
-      line.append(says(kind === 'conversation' ? 'phone.conversation' : 'phone.terminal', { name, tool: tool ? ' · ' + tool : '' }));
-      if (!bulk) line.append(says('phone.separate'));
+      const line = make('div', 'st-filterBar remote-phone-row'), about = make('div');
+      about.append(says(kind === 'conversation' ? 'phone.conversation' : 'phone.terminal', { name, tool: tool ? ' · ' + tool : '' }));
+      if (!bulk) about.append(says('phone.separate'));
+      line.append(about);
       setLabel(action(line, 'phone.share', () => share(sid)), 'phone.shareName', 'aria-label', { name });
       return line;
     });
