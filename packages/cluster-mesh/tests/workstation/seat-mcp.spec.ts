@@ -1,14 +1,23 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { it, expect, vi } from 'vitest';
-import { openAccountsMcp } from '../../src/workstation/seat-usage/mcp.js';
 import { projectAccounts, readAccounts } from '../../src/workstation/seat-usage/read.js';
 import type { Inventory } from '../../src/workstation/seat-usage/model.js';
 import { runAccounts } from '../../src/workstation/seat-usage/command.js';
 
-it('lists only the account reader, enforces the grant and refuses arguments over stdio', async () => {
+function hasStdioDependencies(): boolean {
+  try {
+    return ['@sentropic/mcp-platform/tool-configuration', '@modelcontextprotocol/sdk/types.js']
+      .every((name) => existsSync(new URL(import.meta.resolve(name))));
+  } catch {
+    return false;
+  }
+}
+
+it.skipIf(!hasStdioDependencies())('lists only the account reader, enforces the grant and refuses arguments over stdio', async () => {
+  const { openAccountsMcp } = await import('../../src/workstation/seat-usage/mcp.js');
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const inventory: Inventory = { v: 1, serial: 1, active: {}, codexEvent: 0, mcp: false,

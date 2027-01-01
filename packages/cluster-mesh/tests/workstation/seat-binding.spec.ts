@@ -2,6 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runWorkstationCli } from '../../src/workstation/cli.js';
 import { runAccounts } from '../../src/workstation/seat-usage/command.js';
 import { fileRefresh } from '../../src/workstation/seat-usage/binding.js';
 import { readStore } from '../../src/workstation/seat-usage/store.js';
@@ -31,6 +32,13 @@ beforeEach(() => {
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 describe('account attribution', () => {
+  it('opens account help from the workstation CLI without loading MCP', async () => {
+    expect(await runWorkstationCli(['accounts', '--help'], {
+      env: { HOME: home, XDG_STATE_HOME: home }, uid, out: (line) => output.push(line),
+    })).toBe(0);
+    expect(output[0]).toContain('cluster-mesh accounts [--json]');
+  });
+
   it('keeps two Claude histories, refuses a contradiction and accepts a weekly reset', async () => {
     await command('add', 'claude', 'account 1');
     expect(await command('add', 'claude', 'ACCOUNT 1')).toBe(1);
@@ -139,9 +147,10 @@ describe('account attribution', () => {
     used = 90.1;
     expect(await command('refresh')).toBe(0);
     used = 88.1;
+    output.length = 0;
     expect(await command('refresh')).toBe(3);
     expect(week(0).last).toMatchObject({ usedPct: 90.1, resetHint: 'Jan 4 1:30PM', resetsAt: null });
-    expect(output.at(-1)).toContain('(en place)');
+    expect(output).toContainEqual(expect.stringContaining('claude account 1 (en place)'));
     expect(output.join('\n')).not.toContain('5h');
     used = 12;
     await command('use', 'claude', 'account 2');

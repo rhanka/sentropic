@@ -13,6 +13,7 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/src/workstation/seat-usage/**`
+  - `packages/cluster-mesh/src/workstation/cli.ts`
   - `packages/cluster-mesh/src/workstation/local/cli.ts`
   - `packages/cluster-mesh/src/workstation/local/h2a/mcp.ts`
   - `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/server.ts`
@@ -69,6 +70,7 @@
   - [x] Keep new Codex events fenced by each declaration while accepting the held event explicitly.
   - [x] Ignore symlinked Codex journals and avoid opening older unrelated files.
   - [x] Address the second review's five corrections and strengthen its four regression cases.
+  - [x] Route accounts from the workstation entry point, assert the active Claude row on the fixed clock, and gate the stdio test on its MCP dependencies.
   - [ ] Verify draft PR CI.
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the branch mechanically and confirm 0.58.0 is available.
