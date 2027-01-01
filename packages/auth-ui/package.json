@@ -82,6 +82,11 @@
       "svelte": "./src/components/AuthDevicePair.svelte",
       "import": "./src/components/AuthDevicePair.svelte"
     },
+    "./components/OAuthConnections.svelte": {
+      "types": "./src/components/OAuthConnections.svelte.d.ts",
+      "svelte": "./src/components/OAuthConnections.svelte",
+      "import": "./src/components/OAuthConnections.svelte"
+    },
     "./components/OAuthConsent.svelte": {
       "types": "./src/components/OAuthConsent.svelte.d.ts",
       "svelte": "./src/components/OAuthConsent.svelte",

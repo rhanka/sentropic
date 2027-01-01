@@ -11,9 +11,11 @@
     type OAuthConsentLabels,
     type OAuthConsentTransport,
   } from '../contracts.js';
+  import { connectionsTitle } from '../oauth-consent.js';
   import { createAuthUiError } from '../errors.js';
 
   interface Props {
+    connectionsLocale?: string;
     /**
      * When set, the approve/deny actions render as a native `<form>` POST to this URL, so the
      * consent decision + the resulting RP redirect (a server 302) no longer depend on JS for
@@ -29,7 +31,7 @@
     transport: OAuthConsentTransport;
   }
 
-  let { decisionAction, initialDetails, labels, onError, onRedirect, state: consentState, transport }: Props = $props();
+  let { connectionsLocale, decisionAction, initialDetails, labels, onError, onRedirect, state: consentState, transport }: Props = $props();
 
   const resolvedLabels = $derived(createDefaultOAuthConsentLabels(labels ?? {}));
   const assistantLabels = $derived(resolvedLabels.assistant ?? defaultOAuthAssistantConsentLabels);
@@ -83,6 +85,10 @@
   {:else if error}
     <Alert tone="error" title={error} />
   {:else if details}
+    {#if connectionsLocale}
+      <p>{connectionsLocale.startsWith('fr') ? 'Vous pouvez couper cet accès dans « ' : 'You can disconnect this assistant in “'}<a
+        href="/auth/connections">{connectionsTitle(connectionsLocale)}</a>{connectionsLocale.startsWith('fr') ? ' ».' : '”.'}</p>
+    {/if}
     <header class="auth-ui-header">
       {#if details.assistant}
         <Typography variant="h2" align="center">{assistantLabels.title.replace('{product}', () => details!.assistant!.productName)}</Typography>

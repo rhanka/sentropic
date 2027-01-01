@@ -67,3 +67,22 @@ export const findOAuthScopeDescription = (labels: OAuthConsentLabels, scope: str
 /** The one line shown for a scope: its description, or its name when it has none. */
 export const describeOAuthScope = (labels: OAuthConsentLabels, scope: string): string =>
   findOAuthScopeDescription(labels, scope) ?? labels.unknownScope.replace('{name}', () => scope);
+
+export interface OAuthConnection {
+  client: string;
+  resource: string | null;
+  product: string | null;
+  name: string;
+  returnUris: string[];
+  scopes: string[];
+  agreedAt: string;
+}
+
+export interface OAuthConnectionsProps {
+  locale: string;
+  load(): Promise<{ connections: OAuthConnection[]; accessTokenTtlSeconds: number }>;
+  cut(key: Pick<OAuthConnection, 'client' | 'resource'>): Promise<void>;
+}
+
+export const connectionsTitle = (locale: string): string =>
+  locale.startsWith('fr') ? 'Mes connexions' : 'My connections';

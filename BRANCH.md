@@ -46,6 +46,6 @@
   - [x] Add the same-origin endpoints and transaction-bound adapter.
   - [ ] Verify person and product isolation, typed clients and renewals in `api/tests/api/auth/oauth-assistants.test.ts`.
 - [ ] Lot 2 — Add the bilingual screen and links.
-  - [ ] Use the existing design system and localized permission descriptions.
+  - [x] Use the existing design system and localized permission descriptions.
   - [ ] Exercise the list, confirmation and empty state at 390 px in `apps/auth-idp/smoke/auth-words-screens.ts`.
 - [ ] Lot 3 — Open the stacked draft and qualify the four affected surfaces in CI.

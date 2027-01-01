@@ -38,6 +38,7 @@
       <p role="status">{labels.assistant?.refused}</p>
     {:else if state}
       <OAuthConsent
+        connectionsLocale={$locale}
         {state}
         {transport}
         {labels}
