@@ -64,6 +64,12 @@ const ruleMessages: Readonly<Record<string, string>> = {
   oneOf: 'must match exactly one allowed form', anyOf: 'must match an allowed form',
   not: 'matches a form that is disallowed', if: 'does not meet the conditional rule',
 };
+/** A refused choice reports the outermost choice, not the first form that failed inside it. */
+function firstError(errors: readonly ErrorObject[]): ErrorObject {
+  const choices = errors.filter(error => (error.keyword === 'anyOf' || error.keyword === 'oneOf')
+    && errors[0].schemaPath.startsWith(`${error.schemaPath}/`));
+  return choices.sort((a, b) => a.schemaPath.length - b.schemaPath.length)[0] ?? errors[0];
+}
 /** Build the path from the schema pointer. Only array positions come from the instance pointer. */
 function diagnose(error: ErrorObject): McpToolDiagnostic {
   const schemaParts = error.schemaPath.split('/').slice(1, -1);
@@ -106,7 +112,7 @@ export function compileMcpToolSchemas(
 ): CompiledMcpToolSchemas {
   validateMcpLimits(limits);
   const budget = Object.freeze({ ...limits });
-  const ajv = new Ajv({ strict: false, validateFormats: true, validateSchema: false, allErrors: true, verbose: true });
+  const ajv = new Ajv({ strict: false, validateFormats: true, validateSchema: false, allErrors: false, verbose: true });
   addFormats.default(ajv);
   const entries = new Map<string, {
     schema: Tool['inputSchema'];
@@ -137,7 +143,7 @@ export function compileMcpToolSchemas(
         const data = applyMcpDefaults(entry.schema, structuredClone(args));
         assertMcpJson(data, budget.maxArgumentBytes, budget.maxArgumentDepth);
         if (entry.validate(data)) return { valid: true, data };
-        if (entry.validate.errors?.length) return { valid: false, diagnostics: [diagnose(entry.validate.errors[0])] };
+        if (entry.validate.errors?.length) return { valid: false, diagnostics: [diagnose(firstError(entry.validate.errors))] };
       } catch (error) {
         if (error instanceof McpJsonBudgetError) {
           return { valid: false, diagnostics: [{ path: 'arguments', message: 'Arguments exceed the size or depth limit.' }] };

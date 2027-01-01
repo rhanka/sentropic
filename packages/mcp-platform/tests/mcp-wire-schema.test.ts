@@ -79,6 +79,19 @@ describe('original Immo MCP schemas', () => {
     const sparse: unknown[] = []; sparse.length = 2 ** 32 - 1;
     expect(check('search_lots', { city: 'x', sparse }).valid).toBe(false);
   });
+  it('names a refused choice as a whole, and one error of a very large input', () => {
+    const choice = { anyOf: [{ type: 'string' }, { type: 'object', oneOf: [{ required: ['a'] }, { required: ['b'] }] }] };
+    const one = compileMcpToolSchemas([{ name: 'choose', inputSchema: { type: 'object', properties: {
+      choice, list: { type: 'array', items: { type: 'string' } },
+    } } }], { ...limits, maxArgumentBytes: 2_000_000 });
+    for (const value of [true, {}]) {
+      expect(one.validate('choose', { choice: value })).toEqual({ valid: false,
+        diagnostics: [{ path: 'choice', message: 'must match an allowed form' }] });
+    }
+    expect(one.validate('choose', { choice: { b: 1 } }).valid).toBe(true);
+    expect(one.validate('choose', { list: new Array(300_000).fill(1) })).toEqual({ valid: false,
+      diagnostics: [{ path: 'list[0]', message: 'must be a string' }] });
+  });
   it('rejects unsupported schemas and independent resource budgets before calls', () => {
     for (const schema of [{ $ref: 'https://secret.test/schema' }, { $async: true },
       { $schema: 'unknown' }, { executable: 'x' }, { format: 'unknown-executable-format' }]) {
