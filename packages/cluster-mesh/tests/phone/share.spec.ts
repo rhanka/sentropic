@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as durable from '../../src/workstation/local/h2a/runtime/identity/durable.js';
 import { resolveExclusionsDir, setSessionExcluded } from '../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
-import { issuePhoneCode, readPhoneKey } from '../../src/workstation/local/h2a/runtime/remote-agent/phone-code.js';
+import { issuePhoneCode, readPhoneKey, savePhoneKey } from '../../src/workstation/local/h2a/runtime/remote-agent/phone-code.js';
 import { KEPT_FOLDERS_FILENAME } from '../../src/workstation/local/h2a/runtime/remote-agent/share-all.js';
 import { clearShareOptIn, setShareOptIn, shareStoreStamp } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { presenceCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
@@ -130,5 +130,34 @@ describe('the order', () => {
     expect(await desk.first.ask('undo', { grants })).toEqual({ op: 'undo', code: 'uncertain' });
     expect(desk.grants()).toEqual([]);
     expect(desk.state.closed).toHaveLength(2);
+  });
+
+  it('still shares the chosen row when an unchosen session becomes excluded or kept', async () => {
+    const desk = await phoneDesk(['a', 'b']);
+    const { device } = await desk.authorize(), list = await desk.list();
+    exclude(desk, sid('b'));
+    const { grants } = await desk.value('share', desk.signed(list, device, sid('a')));
+    expect(grants.map(([id]) => id)).toEqual([sid('a')]);
+    expect(desk.grants().map(([id]) => id)).toEqual([sid('a')]);
+
+    const desk2 = await phoneDesk(['a', 'b']);
+    desk2.state.rows[1] = terminal('b', { pid: undefined });
+    const auth2 = await desk2.authorize(), list2 = await desk2.list();
+    const keptDir = join(desk2.box.base, 'kept-only');
+    mkdirSync(keptDir, { mode: 0o700 });
+    keep(desk2, `${keptDir}\n`);
+    const shared = await desk2.value('share', desk2.signed(list2, auth2.device, sid('a')));
+    expect(shared.grants.map(([id]) => id)).toEqual([sid('a')]);
+    expect(await desk2.list()).toMatchObject({ rows: [], kept: 1 });
+  });
+
+  it('refuses with changed when the stored key counter advanced between list and share', async () => {
+    const desk = await phoneDesk(), { device } = await desk.authorize(), list = await desk.list();
+    const pairing = readRemoteSetting(desk.box.env)!.pairing;
+    const saved = readPhoneKey(desk.box.env, pairing)!;
+    savePhoneKey(desk.box.env, { ...saved, counter: 3 });
+    expect(await desk.first.ask('share', desk.signed(list, device, 'all', 5))).toEqual({ op: 'share', code: 'changed' });
+    expect(desk.grants()).toEqual([]);
+    expect(readPhoneKey(desk.box.env, pairing)?.counter).toBe(3);
   });
 });
