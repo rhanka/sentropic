@@ -80,12 +80,12 @@ const requiredString = (record: Record<string, unknown>, field: string): string 
 
 /** Reject any URL the sign-in server returns outside its own origin. */
 const assertUrlUnderOrigin = (value: string, label: string): string => {
-  const parsed = URL.parse(value);
-  const origin = new URL(MISTRAL_VIBE_AUTH_BASE_URL);
-  if (!parsed || parsed.origin !== origin.origin || parsed.username || parsed.password) {
-    throw new Error(`Mistral Vibe ${label} is outside the console origin`);
-  }
-  return value;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && url.origin === MISTRAL_VIBE_AUTH_BASE_URL
+        && !url.username && !url.password) return url.href;
+  } catch { /* Do not include the invalid URL in the error. */ }
+  throw new Error(`Mistral Vibe ${label} is outside the console origin`);
 };
 
 export class MistralVibeEnrollmentProvider implements EnrollmentProvider {
