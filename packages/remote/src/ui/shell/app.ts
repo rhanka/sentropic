@@ -3,6 +3,7 @@ import {
   recordPendingSignOut, shouldFinishSignOut, type KeptStore,
 } from '../../../../site-header/src/kept.ts';
 import { createKeptDrafts, REMOTE_PENDING_SIGNOUT_KEY, remotePersonMark, withinKeptTime, type KeptDrafts } from '../chat/drafts.ts';
+import { REQUEST_LIMIT_MS } from '../chat/reader.ts';
 import { enrollmentPage } from './enrollment.ts';
 import { mountRemote, type RemoteOptions } from '../catalogue/index.ts';
 import type { ConnState } from '../catalogue/index.ts';
@@ -97,15 +98,16 @@ type SessionProbe =
   | { readonly kind: 'unavailable' };
 
 async function probeSession(fetchFn: typeof fetch): Promise<SessionProbe> {
-  try {
-    const response = await fetchFn('/auth/session', { credentials: 'same-origin' });
+  const probe = await withinKeptTime(async (signal): Promise<SessionProbe> => {
+    const response = await fetchFn('/auth/session', { credentials: 'same-origin', signal });
     if (response.status === 401) return { kind: 'unauthenticated' };
     if (response.status === 200) {
       const payload: unknown = await response.json();
       if (isSessionInfo(payload)) return { kind: 'ok', session: payload };
     }
-  } catch { /* transient: never redirect */ }
-  return { kind: 'unavailable' };
+    return { kind: 'unavailable' };
+  }, REQUEST_LIMIT_MS);
+  return probe ?? { kind: 'unavailable' };
 }
 
 const LATCHES = ['killed', 'quarantined'] as const;
@@ -124,8 +126,11 @@ function recoveryRefusal(code: unknown): MessageKey {
 
 function safeStorage(win: Window | null): Storage | null { try { return win?.localStorage ?? null; } catch { return null; } }
 async function postLogout(fetchFn: typeof fetch): Promise<{ readonly ok: boolean; readonly status?: number }> {
-  return fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin', redirect: 'manual' })
-    .then((res) => ({ ok: res.ok || res.type === 'opaqueredirect' || res.status === 401, status: res.status }), () => ({ ok: false }));
+  const reply = await withinKeptTime(async (signal) => {
+    const res = await fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin', redirect: 'manual', signal });
+    return { ok: res.ok || res.type === 'opaqueredirect' || res.status === 401, status: res.status };
+  }, REQUEST_LIMIT_MS);
+  return reply ?? { ok: false };
 }
 export async function bootstrapRemoteShell(root: HTMLElement, options: BootstrapRemoteShellOptions = {}): Promise<{ dispose(): void }> {
   const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);

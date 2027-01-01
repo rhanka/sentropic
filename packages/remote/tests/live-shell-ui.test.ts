@@ -1101,6 +1101,42 @@ test('a pending sign-out on a refused session is sent once more and its mark goe
   }
 });
 
+test('Try again recovers after either sign-out request goes unanswered for ten seconds', async (t) => {
+  const fixture = desktopFixture();
+  const storage = fixture.window.localStorage as unknown as Storage;
+  recordPendingSignOut({ person: 'person', sessionEndsAt: sessionOk.expiresAt }, storage, REMOTE_PENDING_SIGNOUT_KEY);
+  let mode: 'offline' | 'probe' | 'logout' | 'finish' = 'offline';
+  let request: AbortSignal | null | undefined;
+  const postStarted = Promise.withResolvers<void>();
+  const fetchImpl: typeof fetch = async (url, init) => {
+    if (mode === 'offline') return new Response(null, { status: 503 });
+    if (mode === 'probe' || (mode === 'logout' && url === '/auth/logout')) {
+      request = init?.signal;
+      if (mode === 'logout') postStarted.resolve();
+      return new Promise<Response>(() => {});
+    }
+    return new Response(null, { status: url === '/auth/session' ? 401 : 204 });
+  };
+  const shell = await bootstrapRemoteShell(fixture.root, { ...fixture, fetchImpl, storage });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const hang of ['probe', 'logout'] as const) {
+    mode = hang;
+    button(fixture.root, 'Try again').click();
+    if (hang === 'logout') await postStarted.promise;
+    t.mock.timers.tick(9_999);
+    assert.equal(request?.aborted, false);
+    t.mock.timers.tick(1);
+    await flow();
+    assert.equal(request?.aborted, true);
+    assert.deepEqual(fixture.redirects, []);
+  }
+  mode = 'finish';
+  button(fixture.root, 'Try again').click();
+  await flow();
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
+});
+
 test('a refusal clearing local copies leaves the result to the sign-out in progress', async (t) => {
   const fixture = desktopFixture();
   const storage = fixture.window.localStorage as unknown as Storage;

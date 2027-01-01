@@ -103,6 +103,7 @@
 
 - [ ] **Lot 10 — Sign-out and kept-text review**
   - [x] Give a running sign-out ownership of the outcome after copy clearing, with a regression test.
+  - [x] Restore the retry action after ten seconds without a session or sign-out answer, with a fake-clock test.
 
 - [ ] **Lot 11 — Final validation**
   - [ ] CI green: `validate-remote`, database shards (105 and 47), manifests, `test-instance`, instance image.
