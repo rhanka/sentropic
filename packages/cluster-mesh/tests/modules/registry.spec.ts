@@ -47,11 +47,12 @@ describe('module registry', () => {
     }
   });
 
-  it('should admit auth-hono 0.19.0 in the catalog range and refuse 0.14.x/0.20.0', () => {
+  it('should admit auth-hono 0.19 and 0.20 in the catalog range', () => {
     expect(satisfiesRange('0.19.0', AUTH_HONO_RANGE)).toBe(true);
     expect(satisfiesRange('0.14.9', AUTH_HONO_RANGE)).toBe(false);
     expect(satisfiesRange('0.14.0', AUTH_HONO_RANGE)).toBe(false);
-    expect(satisfiesRange('0.20.0', AUTH_HONO_RANGE)).toBe(false);
+    expect(satisfiesRange('0.20.0', AUTH_HONO_RANGE)).toBe(true);
+    expect(satisfiesRange('0.21.0', AUTH_HONO_RANGE)).toBe(false);
   });
 
   it('should admit jose 5 and 6 in the catalog range, matching the npm peer (N5)', () => {

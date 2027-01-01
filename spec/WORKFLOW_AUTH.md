@@ -339,6 +339,10 @@ sequenceDiagram
     API->>RP: { sub, email, email_verified, name, ... }
 ```
 
+### Assistant registration and agreement
+
+When the standalone sign-in service enables assistant registration, both discovery documents advertise the registration endpoint. A signed registration identifier carries the callback metadata. The client row, the approved product permissions and the authorization code are written together after the signed-in user approves. Every assistant sign-in requires approval. The consent screen shows the callback site or explains the local recipient, and refusal returns to a sign-in page. See [the sign-in service configuration](../apps/auth-idp/README.md#assistant-registration).
+
 ### 7. OAuth2 token revocation
 
 ```mermaid

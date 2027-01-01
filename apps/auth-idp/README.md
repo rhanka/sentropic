@@ -86,3 +86,20 @@ The make target + compose service that wire this are gated behind exception
 Deleting `apps/auth-idp/` removes the standalone shell with **no schema or data
 side effects**. The product API independently composes the same `/auth`,
 `/oauth`, and `/session` modules.
+
+### Assistant registration
+
+Set `OAUTH_ASSISTANT_PRODUCTS_JSON` on the standalone sign-in service to enable assistant connections. For example:
+
+```json
+[{"name":"Pages","resource":"https://pages.example/mcp","scopes":["pages:artifacts:read","pages:artifacts:write"]}]
+```
+
+`OAUTH_ASSISTANTS` accepts `open` and `closed`. It defaults to `open` with a nonempty product list.
+An empty product list disables registration. Invalid settings stop startup. With `closed`, assistant
+renewals are refused. Manually registered clients continue through the regular OAuth flow.
+
+The registration endpoint accepts at most 300 requests per minute per running sign-in service instance.
+It stores a client only after approval. Each registered client stays bound to its first approved product.
+IPv6 loopback is excluded because the sign-in site form navigation policy permits IPv4 loopback and localhost.
+OAuth renewal continues to use the configured refresh token lifetime and rotation.
