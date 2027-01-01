@@ -36,6 +36,7 @@ function flags(args) {
 
 const fields = ['REMOTE_OWNER_USER_ID', 'REMOTE_AUTH_ALLOWED_USER_IDS', 'REMOTE_PINNED_NODE_ID',
   'REMOTE_V1_EXPIRES_AT', 'REMOTE_UTC_ERROR_BOUND_MS'];
+const optional = ['REMOTE_V1_EXPIRES_AT'];
 const reportField = 'PAGES_REPORT_CONTACT';
 const policyField = 'PAGES_PUBLIC_READS_JSON';
 const domainsField = 'PAGES_OWN_DOMAINS';
@@ -47,7 +48,8 @@ function activation({ values, tier, rehearsal }) {
   check(input && typeof input === 'object' && !Array.isArray(input), 'values');
   for (const key of Object.keys(input)) check(fields.includes(key) || key === reportField || key === domainsField,
     /^[A-Za-z_]\w*$/.test(key) ? key : 'values');
-  for (const key of fields) {
+  const active = fields.filter(key => !optional.includes(key) || Object.hasOwn(input, key));
+  for (const key of active) {
     check(typeof input[key] === 'string' && input[key].trim(), key);
     if (!rehearsal) check(!placeholder.test(input[key]), key);
   }
@@ -60,7 +62,7 @@ function activation({ values, tier, rehearsal }) {
   }
   const ownDomains = input[domainsField];
   check(ownDomains === undefined || ownDomains === 'pages-domains-' + tier, domainsField);
-  return { controlValues: Object.fromEntries(fields.map(key => [key, input[key]])), contact, ownDomains };
+  return { controlValues: Object.fromEntries(active.map(key => [key, input[key]])), contact, ownDomains };
 }
 
 function bundle(options) {
@@ -73,6 +75,7 @@ function bundle(options) {
   const prefix = preprod ? 'preprod.' : '';
   const issuer = 'https://' + prefix + 'auth.sent-tech.ca';
   control.hosts = [prefix + 'remote.sent-tech.ca'];
+  delete control.options.REMOTE_V1_EXPIRES_AT;
   Object.assign(control.options, {
     REMOTE_MESH_ID: 'remote-' + tier, REMOTE_TENANT_ID: 'sentropic',
     REMOTE_OIDC_ISSUER: issuer, REMOTE_OIDC_CLIENT_ID: 'remote', ...controlValues,
@@ -97,8 +100,10 @@ function bundle(options) {
   // Use the same identifier, UTC and 14-day activation checks as the SQL-backed broker.
   try {
     const remote = readRemoteConfig(remoteSettings(config.modules[0]));
-    const iso = new Date(remote.v1ExpiresAtMs).toISOString();
-    check(remote.v1ExpiresAt === iso || remote.v1ExpiresAt === iso.replace('.000Z', 'Z'), 'REMOTE_V1_EXPIRES_AT');
+    if (remote.v1ExpiresAt !== undefined) {
+      const iso = new Date(remote.v1ExpiresAtMs).toISOString();
+      check(remote.v1ExpiresAt === iso || remote.v1ExpiresAt === iso.replace('.000Z', 'Z'), 'REMOTE_V1_EXPIRES_AT');
+    }
   } catch (error) {
     if (error instanceof Invalid) throw error;
     const field = fields.find(key => error.message.startsWith('Invalid Remote configuration: ' + key + ' '));
