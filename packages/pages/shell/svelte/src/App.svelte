@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { tick } from 'svelte';
-  import { Alert, Modal } from '@sentropic/design-system-svelte';
+  import { onMount, tick } from 'svelte';
+  import { Alert, Button, Modal } from '@sentropic/design-system-svelte';
   import { Copy, Download, Ellipsis, ExternalLink, History, Link2, MessageSquare, Pin, PinOff, Trash2 } from '@lucide/svelte';
   import SharedHeader, { type HeaderService } from '@sentropic/site-header';
+  import { clearPendingSignOut, openKeptStore, readPendingSignOut, recordPendingSignOut, shouldFinishSignOut } from '@sentropic/site-header/kept';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
-  import { artifactId, artifactPublication, downloadComments, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
+  import { artifactId, artifactPublication, downloadComments, loginUrl, pageError, pages, requestLogout, requestStatus, siteLogin, type SiteAccount } from './api.ts';
+  import { createCommentOutbox, type OutboxSnapshot } from './outbox.ts';
   import { languagePreference, locale, setLocale, translate } from './locale.ts';
   import Reader from './Reader.svelte';
   import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -30,7 +32,43 @@
   const pinned = $derived(headerRequired || (!detachedForVisit && storedPinned));
   const headerHidden = $derived(standalone || (!pinned && !shown));
   const canFold = $derived(!!gate && !gate.consentRequired && !headerRequired);
-  const accountReady = reader && !artifactId ? Promise.resolve(null) : siteLogin.siteAccount();
+  const kept = openKeptStore();
+  let outboxState = $state<OutboxSnapshot>({ items: [], hidden: false, sessionEnded: false });
+  let offlineSignedOut = $state(false);
+  let signOutConfirm = $state(false);
+  let signOutBusy = $state(false);
+  const visibleOutbox = $derived(outboxState.hidden ? [] : outboxState.items);
+  const outbox = createCommentOutbox({
+    kept,
+    onChange: (next) => { outboxState = next; },
+    onSent: ({ pageId }) => { readerView?.refreshComments(pageId); },
+    onPersonMismatch: () => { void resyncAccount(); },
+  });
+
+  async function resolveAccount(): Promise<SiteAccount | null> {
+    const pending = readPendingSignOut();
+    const current = await siteLogin.siteAccount();
+    if (!pending) return current;
+    if (!shouldFinishSignOut(pending, current)) { clearPendingSignOut(); return current; }
+    await kept.erase();
+    outbox.clearLocal();
+    try {
+      const url = await requestLogout();
+      clearPendingSignOut();
+      location.assign(url);
+      return null;
+    } catch (cause) {
+      if (requestStatus(cause) === 401) { clearPendingSignOut(); return null; }
+      offlineSignedOut = true;
+      return null;
+    }
+  }
+
+  async function resyncAccount() {
+    try { account = await siteLogin.siteAccount(); await outbox.sync(account); } catch { /* wait for next contact */ }
+  }
+
+  const accountReady = reader && !artifactId ? Promise.resolve(null) : resolveAccount();
   let account = $state<SiteAccount | null>(null);
   let sharingOpen = $state(false);
   // Reader comments entry point: opening the panel through the header button
@@ -63,7 +101,28 @@
     `Commentaires, ${openCommentCount} ${openCommentCount > 1 ? 'fils ouverts' : 'fil ouvert'}`,
     `Comments, ${openCommentCount} ${openCommentCount === 1 ? 'open thread' : 'open threads'}`));
 
-  void accountReady.then((current) => { account = current; }, () => {});
+  void accountReady.then((current) => {
+    account = current;
+    void outbox.sync(current);
+  }, () => {});
+  onMount(() => {
+    const onOnline = () => {
+      if (readPendingSignOut()) void resolveAccount().then((current) => { account = current; void outbox.sync(current); }, () => {});
+      else outbox.onOnline();
+    };
+    const onVisibility = () => { void outbox.onVisibilityChange(document.visibilityState === 'visible'); };
+    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) void outbox.onPageShow(); };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+      outbox.dispose();
+      kept.close();
+    };
+  });
   $effect(() => { document.documentElement.lang = $locale; });
   $effect(() => {
     if (headerRequired) shown = null;
@@ -91,13 +150,38 @@
     } else if (!shown) folding?.show('keyboard');
   }
 
-  async function signOut() {
+  function signOut() {
     error = '';
+    copyStatus = '';
+    if (outbox.hasPending()) { signOutConfirm = true; return; }
+    void performSignOut();
+  }
+
+  async function performSignOut() {
+    if (signOutBusy) return;
+    signOutBusy = true; signOutConfirm = false; error = ''; copyStatus = '';
+    const stored = await kept.owner();
+    const mark = account?.person && account.sessionEndsAt
+      ? { person: account.person, sessionEndsAt: account.sessionEndsAt }
+      : stored?.person && stored.sessionEndsAt ? { person: stored.person, sessionEndsAt: stored.sessionEndsAt } : null;
+    await kept.erase();
+    outbox.clearLocal();
     try {
-      await logout();
+      const url = await requestLogout();
+      clearPendingSignOut();
+      location.assign(url);
     } catch (cause) {
-      error = pageError(cause, $translate('Impossible de se déconnecter.', 'Could not sign out.'));
-    }
+      const status = requestStatus(cause);
+      if (status === 401) { clearPendingSignOut(); account = null; location.assign('/'); }
+      else if (status === undefined || status >= 500) { if (mark) recordPendingSignOut(mark); account = null; offlineSignedOut = true; }
+      else error = pageError(cause, $translate('Impossible de se déconnecter.', 'Could not sign out.'));
+    } finally { signOutBusy = false; }
+  }
+
+  async function copyOutboxText(text: string) {
+    copyStatus = ''; error = '';
+    try { await navigator.clipboard.writeText(text); copyStatus = $translate('Texte copié.', 'Text copied.'); }
+    catch { error = $translate('Impossible de copier le texte.', 'Could not copy text.'); }
   }
 
   async function copyPage() {
@@ -215,7 +299,7 @@
   });
 </script>
 
-<div class="app-surface" inert={deleting && !!page} class:reader-surface={reader} class:reader-with-header={reader && !standalone}
+<div class="app-surface" inert={(deleting && !!page) || signOutConfirm} class:reader-surface={reader} class:reader-with-header={reader && !standalone}
   class:reader-header-detached={reader && !standalone && !pinned}>
   {#snippet header()}
     <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg" title={page?.title}
@@ -237,18 +321,40 @@
     {@render header()}
   {/if}
 
-  {#if error || copyStatus}
+  {#if error || copyStatus || offlineSignedOut || outboxState.sessionEnded || visibleOutbox.length}
     <div class="header-feedback">
-      {#if error}<Alert tone="error" title={error} />{:else}<Alert tone="success" title={copyStatus} />{/if}
+      {#if error}<Alert tone="error" title={error} />{:else if copyStatus}<Alert tone="success" title={copyStatus} />{/if}
+      {#if offlineSignedOut}
+        <Alert title={$translate('Copies effacées. La déconnexion finira quand l’app sera en ligne.', 'Copies erased. Sign-out will finish when the app is online.')} />
+      {/if}
+      {#if outboxState.sessionEnded}
+        <Alert tone="error" title={$translate('Session terminée. Reconnecte-toi au retour du réseau.', 'Session ended. Sign in once you are back online.')} />
+      {/if}
+      {#each visibleOutbox as item (item.id)}
+        <Alert tone={item.status === 'waiting' ? undefined : 'error'}
+          title={item.status === 'waiting'
+            ? $translate('En attente. Il partira quand l’app sera ouverte et en ligne.', 'Waiting. It will be sent when the app is open and online.')
+            : $translate('Non envoyé. Ton texte reste ici.', 'Not sent. Your text stays here.')}>
+          {#if item.pageTitle}<p class="outbox-title">{item.pageTitle}</p>{/if}
+          <p class="outbox-text">{item.text}</p>
+          {#snippet actions()}
+            <Button size="sm" variant="secondary" onclick={() => void copyOutboxText(item.text)}>{$translate('Copier le texte', 'Copy text')}</Button>
+            <Button size="sm" variant="secondary" onclick={() => void outbox.remove(item.id)}>{$translate('Supprimer', 'Delete')}</Button>
+          {/snippet}
+        </Alert>
+      {/each}
     </div>
   {/if}
 
-  {#if reader}
-    <Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount}
-      {accountReady} onLegacyAccount={(current) => { account = current; }}
-      headerPinned={pinned} {headerHidden} {standalone} {onHeaderRequest} bind:headerRequired />
-  {:else}
-    <Upload {accountReady} />
+  {#if !offlineSignedOut}
+    {#if reader}
+      <Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount}
+        {accountReady} onLegacyAccount={(current) => { account = current; }}
+        headerPinned={pinned} {headerHidden} {standalone} {onHeaderRequest} bind:headerRequired
+        {outbox} onUnauthorized={() => void outbox.markUnauthorized()} onPersonChanged={() => void resyncAccount()} />
+    {:else}
+      <Upload {accountReady} />
+    {/if}
   {/if}
 
   {#if sharingOpen && managedArtifactId && page && gate?.owner}
@@ -272,4 +378,8 @@
     danger busy={pageActionBusy} onaccept={removePage} oncancel={cancelDelete}>
     {#if deleteError}<Alert tone="error" title={deleteError} />{/if}
   </ConfirmationDialog>
+{/if}
+{#if signOutConfirm}
+  <ConfirmationDialog title={$translate('Ton texte non envoyé sera effacé.', 'Your unsent text will be erased.')}
+    danger busy={signOutBusy} onaccept={() => void performSignOut()} oncancel={() => { signOutConfirm = false; }} />
 {/if}
