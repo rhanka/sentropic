@@ -14,7 +14,7 @@ export const findAuthorizationClient = (
   return options.assistants?.findClient(store, clientId) ?? Promise.resolve(null);
 };
 
-type AssistantUiOptions = { assistantUiBaseUrl?: string; consentUrl: string };
+type AssistantUiOptions = { assistantUiBaseUrl?: string; consentUrl?: string };
 
 export const withAssistantUi = <T extends AssistantUiOptions>(options: T): T => {
   const { assistantUiBaseUrl: base } = options;

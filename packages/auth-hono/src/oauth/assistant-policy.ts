@@ -112,15 +112,16 @@ export const createOAuthAssistants = (options: OAuthAssistantOptions) => {
         scope.split(/\s+/u).filter(Boolean).every(value => client.allowedScopes.includes(value) &&
           (value === offlineAccess || product.scopes.includes(value))));
     },
-    limitAgreement(c: Context, userId: string): Response | null {
+    limitAgreement(c: Context, userId: string, stage: 'screen' | 'decision' = 'screen'): Response | null {
       const time = now();
       if (time >= windowStart + hour) {
         windowStart = time;
         agreements.clear();
       }
-      const used = agreements.get(userId) ?? 0;
+      const key = stage + userId;
+      const used = agreements.get(key) ?? 0;
       if (used >= 20) return rateLimited(c, Math.ceil((windowStart + hour - time) / 1000));
-      agreements.set(userId, used + 1);
+      agreements.set(key, used + 1);
       return null;
     },
     logAgreement: (id: string, uri: string, status: number) => log('agreement', id, new URL(uri).hostname, status),

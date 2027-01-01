@@ -7,10 +7,18 @@ import type { OAuthContinuationCodec, OAuthContinuationState } from './state-cod
 import { isSubjectAllowed, meetsRequiredAcr } from './authorize-handler.js';
 import { resolveOAuthAcr, resolveOAuthSession } from './session-resolver.js';
 import { isClientPolicyCurrent } from './client-policy.js';
+import { findAuthorizationClient, withAssistantUi } from './assistant-authorization.js';
+import { isDynamicAssistant, type OAuthAssistants } from './assistant-policy.js';
+import type { OauthClientRecord } from './state-store-types.js';
+import { validateRedirectUri } from './redirect-utils.js';
 import { isRefreshEligibleClient } from './offline-policy.js';
 
 export interface OAuthConsentHandlerOptions {
   authorizationCodeTtlSeconds?: number;
+  assistants?: OAuthAssistants;
+  assistantUiBaseUrl?: string;
+  consentUrl?: string;
+  refreshTokenTtlSeconds?: number;
   /** RFC 9207 authorization-server issuer identifier, echoed as `iss` on the RP redirect. */
   issuer: string;
   ports: AuthHonoPorts;
@@ -21,20 +29,24 @@ export const createOAuthConsentDetailsHandler =
   (options: OAuthConsentHandlerOptions) =>
   async (c: Context): Promise<Response> => {
     const state = c.req.query('state') ?? '';
-    const payload = await validateConsentState(c, options, state);
-    if (payload instanceof Response) return payload;
-
-    const client = await options.ports.oauthStateStore.findClient(payload.clientId);
-    if (!client) return oauthJsonError(c, 400, 'invalid_request', 'Unknown OAuth client.');
+    const validated = await validateConsentState(c, options, state);
+    if (validated instanceof Response) return validated;
+    const { client, payload } = validated;
+    const product = isDynamicAssistant(client.clientId) ? options.assistants?.product(payload.resource) : undefined;
+    const target = product ? new URL(payload.redirectUri) : undefined;
+    if (product) c.header('Cache-Control', 'no-store');
 
     return c.json({
       clientName: client.name,
       redirectUri: payload.redirectUri,
       scopes: payload.scope.split(/\s+/).filter(Boolean),
+      ...(product && target ? { assistant: { productName: product.name, returnSite: target.hostname,
+        local: target.protocol === 'http:' } } : {}),
       ...(payload.scope.split(/\s+/).includes('offline_access') ? {
         offline: { issuer: options.issuer, resource: payload.resource ?? null,
           audience: payload.resource ?? `${options.issuer}${new URL(c.req.url).pathname.replace(/\/consent$/u, '/userinfo')}`,
-          scopes: payload.scope.split(/\s+/).filter(Boolean), familyLifetimeDays: 15 },
+          scopes: payload.scope.split(/\s+/).filter(Boolean),
+          familyLifetimeDays: product ? (options.refreshTokenTtlSeconds ?? 1296000) / 86400 : 15 },
       } : {}),
     });
   };
@@ -60,12 +72,36 @@ export const createOAuthConsentDecisionHandler =
       decision = json?.decision;
       state = json?.state;
     }
-    if (!state || !['approve', 'deny'].includes(decision ?? '')) {
+    if (typeof state !== 'string' || !state || !['approve', 'deny'].includes(decision ?? '')) {
       return oauthJsonError(c, 400, 'invalid_request', 'Consent decision and state are required.');
     }
 
-    const payload = await validateConsentState(c, options, state);
-    if (payload instanceof Response) return payload;
+    const validated = await validateConsentState(c, options, state);
+    if (validated instanceof Response) return validated;
+    const { client, payload } = validated;
+    const assistant = isDynamicAssistant(client.clientId);
+    if (assistant) {
+      c.header('Cache-Control', 'no-store');
+      const consentUrl = new URL(withAssistantUi(options).consentUrl ?? '/auth/oauth/consent', c.req.url);
+      if (c.req.header('origin') !== consentUrl.origin) {
+        return oauthJsonError(c, 403, 'access_denied', 'Approval must come from the consent site.');
+      }
+      const limited = options.assistants?.limitAgreement(c, payload.userId, 'decision');
+      if (limited) return limited;
+      if (decision === 'deny') {
+        await options.assistants?.logAgreement(client.clientId, payload.redirectUri, 403);
+        return redirectOrJson(c, appendParams(consentUrl.href, { refused: '1' }, c.req.url));
+      }
+      const store = options.ports.oauthStateStore;
+      if (!store.saveAssistantClient || !options.ports.consentStore) {
+        return oauthJsonError(c, 503, 'temporarily_unavailable', 'Assistant consent is unavailable.');
+      }
+      const stored = await store.saveAssistantClient(client);
+      if (!options.assistants?.allowsGrant(stored, payload.resource, payload.scope) ||
+          validateRedirectUri(stored, payload.redirectUri)) {
+        return oauthJsonError(c, 400, 'invalid_grant', 'The requested product permissions have changed.');
+      }
+    }
 
     if (decision === 'deny') {
       return redirectOrJson(
@@ -95,14 +131,16 @@ export const createOAuthConsentDecisionHandler =
       );
     }
 
-    return issueAuthorizedCode(c, options, payload);
+    const response = await issueAuthorizedCode(c, options, payload);
+    if (assistant) await options.assistants?.logAgreement(client.clientId, payload.redirectUri, response.status);
+    return response;
   };
 
 const validateConsentState = async (
   c: Context,
   options: OAuthConsentHandlerOptions,
   sealedState: string
-): Promise<OAuthContinuationState | Response> => {
+): Promise<{ payload: OAuthContinuationState & { userId: string }; client: OauthClientRecord } | Response> => {
   const payload = await options.stateCodec.unseal(sealedState);
   if (!payload || !payload.userId || new Date(payload.expiresAt) <= options.ports.clock.now()) {
     return oauthJsonError(c, 400, 'invalid_request', 'OAuth consent state is invalid or expired.');
@@ -116,9 +154,14 @@ const validateConsentState = async (
   // F7: the session cookie may have been replaced during the consent window
   // (e.g. magic-link login in another tab). Re-check the LIVE session against
   // the client policy before minting a code.
-  const client = await options.ports.oauthStateStore.findClient(payload.clientId);
+  const client = await findAuthorizationClient(options, payload.clientId);
   if (!client || (payload.scope.split(/\s+/).includes('offline_access') && !isRefreshEligibleClient(client))) {
     return oauthJsonError(c, 400, 'invalid_scope', 'The client is not authorized for offline access.');
+  }
+  if (isDynamicAssistant(client.clientId) && (session.sessionRecord.id !== payload.sessionId ||
+      !options.assistants?.allowsGrant(client, payload.resource, payload.scope) ||
+      validateRedirectUri(client, payload.redirectUri))) {
+    return oauthJsonError(c, 400, 'invalid_grant', 'The assistant agreement is no longer valid.');
   }
   if (!isClientPolicyCurrent(client, {
     now: options.ports.clock.now(),
@@ -135,5 +178,5 @@ const validateConsentState = async (
     return oauthJsonError(c, 403, 'access_denied', 'The current session does not satisfy the client policy.');
   }
 
-  return payload;
+  return { payload: { ...payload, userId: payload.userId }, client };
 };
