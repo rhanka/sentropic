@@ -12,11 +12,11 @@ const sha = (value: string | Uint8Array) => createHash('sha256').update(value).d
 const encoded = (value: Uint8Array) => Buffer.from(value).toString('base64url');
 /** What a test may alter: the flags, the counter, the format, the algorithm, the signed credential and the client data. */
 export interface Ceremony { flags?: number; counter?: number; fmt?: string; alg?: number; signedId?: Buffer; y?: Buffer; client?: Record<string, unknown> }
-export const webauthnFixture = () => {
+export const webauthnFixture = (name = 'real-verifier-credential') => {
   const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }), jwk = key.publicKey.export({ format: 'jwk' });
   const cose = (alg = -7, y = Buffer.from(jwk.y!, 'base64url')) => cbor(new Map<number, unknown>([[1, 2], [3, alg], [-1, 1], [-2, Buffer.from(jwk.x!, 'base64url')], [-3, y]]));
   const publicKey = cose();
-  const id = Buffer.from('real-verifier-credential'), credentialId = encoded(id);
+  const id = Buffer.from(name), credentialId = encoded(id);
   return {
     credentialId, publicKey,
     registration: (challenge: string, rp = 'example.test', origin = 'https://example.test', { flags = 0x45, counter = 0, fmt = 'none', alg, y, signedId = id, client = {} }: Ceremony = {}) => {

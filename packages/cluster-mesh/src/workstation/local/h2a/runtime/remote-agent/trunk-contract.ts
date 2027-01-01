@@ -81,6 +81,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function isCanonical(value: unknown, text: string): boolean {
+  try { return canonicalTrunkJson(value) === text; } catch { return false; }
+}
+
 /**
  * The envelope, checked here and not left to `isTrunkRecord`: `isTrunkRecord`
  * is exhaustive about PAYLOAD shapes and deliberately lenient about `s` (some
@@ -193,6 +197,10 @@ export function createStaticTrunkContractProvider(
         frame[4] !== 123)) {
       return { ok: false, code: "invalid-claude-frame",
         ...(Number.isSafeInteger(parsed.s) && { discardedSequence: parsed.s as number }) };
+    }
+    // Two readings of one order are never possible: another spelling of it is ignored.
+    if (parsed.t === "x-phone" && !(frame[4] === 123 && isCanonical(parsed, text))) {
+      return { ok: false, code: "invalid-phone-record", ...(Number.isSafeInteger(parsed.s) && { discardedSequence: parsed.s as number }) };
     }
     // SIZE BEFORE SCHEMA. A record over its bound is refused for being too
     // large, never for the shape it happens to have: the bound is what stops a

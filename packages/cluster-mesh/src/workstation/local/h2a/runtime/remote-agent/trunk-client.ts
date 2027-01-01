@@ -1,4 +1,5 @@
 import { isClaudeFrame } from "../../../../../trunk/claude-change.js";
+import { PHONE_CALL_ID } from "../../../../../trunk/index.js";
 /**
  * LH-07 outbound trunk client.
  *
@@ -47,6 +48,8 @@ import {
   type RunnerAuthorityStoreOptions
 } from "./runner-authority-store.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
+import type { PhoneDesk } from "./phone.js";
+import type { Revoked } from "./share-all.js";
 import type { RemoteRunnerAuthorityIds } from "./authority-ids.js";
 import { clearQualifiedClockAnchor, publishQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import {
@@ -235,6 +238,7 @@ export interface TrunkCatalogueSource {
   setInstanceStatus(instanceId: string, status: "live" | "revoked"): void;
   /** Sids whose share is currently admitted; null when unreadable. Absent sources do not filter. */
   currentShareSids?(): readonly string[] | null;
+  readonly revoked?: Revoked;
 }
 
 export interface TrunkChannelContext {
@@ -409,6 +413,8 @@ export interface TrunkClientOptions {
   readonly clock: TrunkClock;
   readonly random?: () => number;
   readonly catalogue: TrunkCatalogueSource;
+  /** Answers an authorized phone. Absent: its calls are ignored. */
+  readonly phone?: PhoneDesk;
   readonly terminalConsumer?: TrunkTerminalConsumer;
   /**
    * BRIEF §8: the native host's authorization for every PTY effect, carried so
@@ -1671,7 +1677,7 @@ export class TrunkClient {
 
     const decoded = this.#opts.contract.decodeFrame(frame);
     if (!decoded.ok) {
-      if (conn.phase === "ready" && decoded.code === "invalid-claude-frame" &&
+      if ((decoded.code === "invalid-phone-record" || (conn.phase === "ready" && decoded.code === "invalid-claude-frame")) &&
           decoded.discardedSequence === conn.expectedInboundSeq) {
         conn.expectedInboundSeq += 1;
         return;
@@ -1788,6 +1794,9 @@ export class TrunkClient {
       }
       return;
     }
+
+    // Consumed in every phase. Answered only on a ready link.
+    if (rec.t === "x-phone") return this.#onPhone(conn, rec as unknown as Record<string, unknown>);
 
     // A probe accepts only the hello, the answer or a handshake refusal.
     if (rec.t.startsWith("x-") && !conn.queryWait) {
@@ -2752,6 +2761,19 @@ export class TrunkClient {
     } else {
       this.#opts.terminalConsumer?.onCredit?.(rec.ch, res.available);
     }
+  }
+
+  #onPhone(conn: ActiveConnectionState, rec: Record<string, unknown>): void {
+    const live = () => this.#activeConn === conn && !this.#terminalStopped && !conn.closed && !conn.draining &&
+      conn.phase === "ready" && !conn.queryWait && !conn.catalogueInvalid;
+    const { ch, q, body } = rec;
+    if (!live() || ch !== 0 || typeof q !== "string" || !PHONE_CALL_ID.test(q) || Object.keys(rec).length !== 6) return;
+    void this.#opts.phone?.({
+      conn,
+      refusal: () => !this.#opts.automatic ? "automatic" : live() && conn.authority && this.#mayServeAutomatically(conn) &&
+        !this.#fenced(conn) && this.#pairing?.canProve() && !this.#pairing.stepUpRequired ? undefined : "blocked",
+      send: (answer, current) => live() && this.#sendRecord(conn, { t: "x-phone-result", ch: 0, q, body: answer }, current)
+    }, body);
   }
 
   #mayServeAutomatically(conn: ActiveConnectionState): boolean {
