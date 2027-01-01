@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.41
+
+- Expose flat object input schemas on every tool definition: remove top-level `oneOf`/`anyOf`
+  combinators from `artifacts_publish`, `artifacts_publish_bundle`, `artifacts_publish_bundle_v2`,
+  `artifacts_set_access`, `artifacts_fetch_app_source`, `artifacts_git_commit` and
+  `artifacts_live_write`, stating combination rules in field descriptions while enforcing them
+  server-side.
+- Make `files[].mimeType` optional for inline files of `artifacts_publish`,
+  `artifacts_publish_bundle` and `artifacts_publish_bundle_v2`: when omitted, derive it from the
+  extension of `path` using `EXTENSION_TO_MIME` within `profile.rules.mimeTypes`, yielding the same
+  command digest and idempotency identity as an explicit type. Unrecognized or disallowed extensions
+  still fail validation, naming `files[<i>].mimeType`.
+- Include the violated argument path (`details.field`) and expectation (`details.reason`) in
+  `invalid_request` refusals over HTTP and MCP (capped at 200 characters), never echoing values,
+  file content or secrets.
+- No migration. Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`).
+
 ## 0.2.40
 
 - Accept real mp4 and avif files: the ISO-BMFF check now looks for `ftyp` at byte 4 (after the

@@ -20,7 +20,7 @@ function fixture() {
   };
   return { artifacts, execute, createInvocation, selection: ['sentropic.artifacts'],
     configurations: { 'sentropic.artifacts': {} }, bindings: {}, compatibility: {
-      'sentropic.artifacts': { manifestDigest: 'c569a8eadbe0d98089ebdcb9177448cb7e59777c93c4ba371e8582fc9edb32f2' },
+      'sentropic.artifacts': { manifestDigest: 'ac96c85a4ffca4beff5860bca3fa4881824e9be46c2b8701a146b20c073a46c5' },
     } };
 }
 
@@ -40,57 +40,6 @@ describe('app MCP registry compilation', () => {
     const input = fixture();
     expect(input.artifacts.profile.profileDigest)
       .toBe('9d21623107192b42e683d4712c69093ed19f1498e406d199c4fe3153394cba11');
-    const { manifest } = createArtifactsRegistryDefinition({ ...input.artifacts, invocationScope: 'mcp:tools:invoke' });
-    expect(computeManifestDigest({ ...manifest, version: '0.2.5' }))
-      .toBe('3158b20d0a89d508afff9468fddc4ac96ae0625e5cbe1f42244545cfd1674fb1');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.6' }))
-      .toBe('1b646cd577d43bed4ec1a231d632c9180fc858bc4880db6e4641b07d2c0603e3');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.7' }))
-      .toBe('b4f5d2adf7592a00793180f1dfd6bbb68c601954806f998dbe8683f5797699ca');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.8' }))
-      .toBe('7c0379168b2d159c70d8c1fbc1462e7fcdf154fe356e5b57216ff4a87cc142b3');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.10' }))
-      .toBe('0cbf1def8ccf9ac0958c84887102e2a0f12412005a58d53f2526a3bdbb59a659');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.13' }))
-      .toBe('108f7c1975194ca4216cb36272626e9eab0c56165890182f69f4f3dc23f6adf9');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.14' }))
-      .toBe('8e80ebf4648deb663d9924099345f6cf9413a03e8b5051a182db769693d3c618');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.15' }))
-      .toBe('bb75197ab5101938bebe8637f0abd5a03a5a1a848563b6a7e72249c84c1eddd1');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.16' }))
-      .toBe('cb3a79689f201309594e52731c107acdfca45002af3b2589908d964604ef39d0');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.17' }))
-      .toBe('0725ef3044cf06b04eaae5f407cc364e8c3c8ef570b6835b9aa0038fb556f34b');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.18' }))
-      .toBe('d55df3ada3722b79274e52c650a12d6baccd2640c61e4d712fe1380bd03c4c86');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.20' }))
-      .toBe('6faa661d9eab38920f4b7926d0778af00e3054dc3064f14c3d644ee0faa97ab7');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.21' }))
-      .toBe('5150544ae621a22e19b9190b2a4d62c516b75f01afc738ebdea74ea7f97c9e8c');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.22' }))
-      .toBe('61c50b334249084010241428ea7f799bd27a684edaf8181f5fb8e86947492fe4');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.23' }))
-      .toBe('428a752784e3c4e94f8c7f900f08e052315a0744a975400fa0c8a222ec688e58');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.24' }))
-      .toBe('858aba03cdca4e4374bcc931b829d86f328aba8001fb66fd207db35165d62ba1');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.25' }))
-      .toBe('51e82e14e150e80025dd64565ee3098f5cef5f4f1c7de09d4e5768d53b52d036');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.26' }))
-      .toBe('d86a87d4b4cfdb87123f0d925a2d7e33ddedb4b13df1dbd54551a3ce500a7984');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.27' }))
-      .toBe('9b438903aa6cb974f559d406800e0d6013bcd5372795e8fa529be04ffe0817ef');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.28' }))
-      .toBe('b7d6d576986acc1256b6b23c988f70d5496eb9e93b7cb697cc37649b8bea5262');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.29' }))
-      .toBe('83dd0a2c6381363e87e53e556a462dd3e65256dd488fca277d313d9843259ef7');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.30' }))
-      .toBe('9ce4558f6c9755d84bc3321ae3d1d7eac8819819f1aec58bec8a62f711d6e2b7');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.31' }))
-      .toBe('64c3ee7a9b9319ab66c926cdba57814677489e7fde4e1a3a5b14798ee7fbc0b0');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.32' }))
-      .toBe('d846ceb9a5649650cfd747408d5663573da524153276d3533d65af7d96e9bb22');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.33' }))
-      .toBe('a72a7a628cadf8041123d527ef499d1fde59f5e2e83cda3253d368538da39402');
     const result = await compileAppMcpRegistry(input);
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
@@ -109,18 +58,16 @@ describe('app MCP registry compilation', () => {
     expect(input.createInvocation).not.toHaveBeenCalled();
   });
 
-  it('should pin the artifacts 0.2.40 APP-P1 digest on the production construction path', () => {
+  it('should pin the artifacts 0.2.41 APP-P1 digest on the production construction path', () => {
     const input = fixture();
     // Exactly what compileAppMcpRegistry hashes: the provider manifest built from the
     // frozen profile plus the product invocation scope.
     const manifest = createArtifactsManifest({ ...input.artifacts, invocationScope: 'mcp:tools:invoke' });
-    expect(manifest.version).toBe('0.2.40');
+    expect(manifest.version).toBe('0.2.41');
     expect(computeManifestDigest(manifest)).toBe(APP_P1_MANIFEST_DIGEST);
-    expect(APP_P1_MANIFEST_DIGEST).toBe('c569a8eadbe0d98089ebdcb9177448cb7e59777c93c4ba371e8582fc9edb32f2');
-    // Provider identity belongs to the canonical manifest, so restoring the superseded
-    // version must reproduce the digest it replaced: every other field is unchanged.
-    expect(computeManifestDigest({ ...manifest, version: '0.2.39' }))
-      .toBe('ab0be04fee245fd227714e448682fb0d106b41cf77e6ba633e60483f61496d6a');
+    expect(APP_P1_MANIFEST_DIGEST).toBe('ac96c85a4ffca4beff5860bca3fa4881824e9be46c2b8701a146b20c073a46c5');
+    // The provider version belongs to the canonical manifest: the superseded one never passes.
+    expect(computeManifestDigest({ ...manifest, version: '0.2.40' })).not.toBe(APP_P1_MANIFEST_DIGEST);
   });
 
   it('should refuse the superseded artifacts 0.2.8 compatibility receipt', async () => {
