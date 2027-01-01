@@ -23,6 +23,7 @@ const READ = 'pages:artifacts:read';
 const WRITE = 'pages:artifacts:write';
 
 const original = {
+  DISABLE_RATE_LIMIT: env.DISABLE_RATE_LIMIT,
   OAUTH_ASSISTANTS: env.OAUTH_ASSISTANTS,
   OAUTH_ASSISTANT_PRODUCTS_JSON: env.OAUTH_ASSISTANT_PRODUCTS_JSON,
   OAUTH_ISSUER_URL: env.OAUTH_ISSUER_URL,
@@ -42,6 +43,7 @@ afterEach(async () => {
 
 it('stores tenantless consent, issues one resource audience, and renews only when open', async () => {
   Object.assign(env, {
+    DISABLE_RATE_LIMIT: '',
     OAUTH_ASSISTANTS: undefined,
     OAUTH_ASSISTANT_PRODUCTS_JSON: JSON.stringify([{ name: 'Pages', resource: PAGES, scopes: [READ, WRITE] }]),
     OAUTH_ISSUER_URL: BASE,
@@ -63,6 +65,7 @@ it('stores tenantless consent, issues one resource audience, and renews only whe
       grant_types: ['authorization_code', 'refresh_token'] }),
   });
   expect(registered.status).toBe(201);
+  expect(registered.headers.has('ratelimit-policy')).toBe(false);
   clientId = ((await registered.json()) as { client_id: string }).client_id;
   const clientFilter = eq(oauthClients.clientId, clientId);
   expect(await db.select().from(oauthClients).where(clientFilter)).toEqual([]);
@@ -77,6 +80,7 @@ it('stores tenantless consent, issues one resource audience, and renews only whe
   const authorize = () => idp.request(BASE + PATH + '/authorize?' + authorization, { headers: { cookie } });
   const agreement = await authorize();
   expect(agreement.status).toBe(302);
+  expect(agreement.headers.has('ratelimit-policy')).toBe(true);
   const consent = new URL(agreement.headers.get('location')!);
   expect(consent.origin + consent.pathname).toBe(BASE + '/auth/oauth/consent');
   const details = await idp.request(BASE + PATH + '/consent' + consent.search, { headers: { cookie } });

@@ -141,3 +141,21 @@ describe('assistant approval', () => {
     expect(validateRedirectUri(typed, 'http://localhost:48124/callback')).toBeTruthy();
   });
 });
+
+describe('assistant authorization validation', () => {
+  it.each([
+    [{ response_type: 'token' }, 'unsupported_response_type'],
+    [{ code_challenge: '' }, 'invalid_request'],
+    [{ code_challenge_method: 'plain' }, 'invalid_request'],
+    [{ resource: 'https://unconfigured.example/mcp' }, 'invalid_target'],
+    [{ redirect_uri: 'https://unregistered.example/callback' }, 'invalid_request'],
+  ])('keeps the error response local for %j', async (overrides, error) => {
+    const fixture = await assistantFixture();
+    const clientId = await fixture.registerId();
+    const invalid = await fixture.authorize(clientId, overrides);
+    expect(invalid.status).toBe(400);
+    expect(invalid.headers.has('location')).toBe(false);
+    expect(await invalid.json()).toMatchObject({ error });
+    expect(fixture.store.authCodes.size).toBe(0);
+  });
+});
