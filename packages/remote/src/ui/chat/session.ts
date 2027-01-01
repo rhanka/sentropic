@@ -145,13 +145,16 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
   }
 
-  let restoredCheck = 0;
+  let restoredCheck: { record: NonNullable<Draft['restoredLeft']>; messages: readonly { key: string; version: string }[] } | undefined;
   function checkRestored(messages: readonly Message[]) {
     const restored = draft.restoredLeft;
     if (!restored || draft.text !== restored.text) return;
-    const seq = ++restoredCheck;
+    const previous = restoredCheck;
+    if (previous?.record === restored && previous.messages.length === messages.length &&
+        previous.messages.every(({ key, version }, index) => key === messages[index].key && version === messages[index].version)) return;
+    const check = restoredCheck = { record: restored, messages: messages.map(({ key, version }) => ({ key, version })) };
     void arrivedInThread(messages, restored).then((arrived) => {
-      if (disposed || !arrived || seq !== restoredCheck) return;
+      if (disposed || !arrived || check !== restoredCheck) return;
       if (draft.restoredLeft !== restored || draft.text !== restored.text) return;
       draft.text = '';
       draft.restoredLeft = undefined;

@@ -1,5 +1,5 @@
 import type { openTerminal } from '../terminal/view.ts';
-import type { Draft } from './drafts.ts';
+import { withinKeptTime, type Draft } from './drafts.ts';
 import type { Delivery, DeliveryStatus } from './delivery.ts';
 import type { Message } from './model.ts';
 import { sessionPath } from './reader.ts';
@@ -199,6 +199,9 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     }, WAIT_MS);
   }
 
+  const markLeft = (text: string, afterKey?: string, wasEmpty?: boolean) =>
+    withinKeptTime((signal) => draft.kept?.markLeft(text, afterKey, wasEmpty, signal), 500);
+
   function finish(value: DeliveryStatus, reason = '') {
     if (!current) return;
     const { retryOf, echo } = current;
@@ -242,9 +245,9 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     clearTimeout(deadline);
     const operation = request = new AbortController();
     changed();
-    const mark = draft.kept?.markLeft(attempt.content, afterKey, wasEmpty);
+    const mark = markLeft(attempt.content, afterKey, wasEmpty);
     if (mark) {
-      try { await mark; } catch { /* write failed: send as today */ }
+      await mark;
       if (disposed || request !== operation || current !== attempt) return;
     }
     deadline = setTimeout(() => finish('uncertain'), WAIT_MS);
@@ -320,9 +323,9 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     }
     if (draft.sent) draft.sent.fileEpoch = epoch;
     request = undefined;
-    const mark = content.trim() ? draft.kept?.markLeft(content, afterKey, wasEmpty) : undefined;
+    const mark = content.trim() ? markLeft(content, afterKey, wasEmpty) : undefined;
     if (mark) {
-      try { await mark; } catch { /* write failed: send as today */ }
+      await mark;
       if (disposed || current !== attempt) return;
       if (!same() || context().files !== offer || held()) return finish('kept', 'file-cut');
     }
@@ -374,10 +377,10 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (!left) finish('kept');
       changed();
     };
-    const mark = draft.kept?.markLeft(content, afterKey, wasEmpty);
+    const mark = markLeft(content, afterKey, wasEmpty);
     if (mark) {
       changed();
-      void mark.then(dispatch, dispatch);
+      void mark.then(dispatch);
     } else {
       dispatch();
     }
@@ -432,7 +435,10 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     /** This text may be in the session: the same one can leave again, or it goes from this field. */
     get doubt() { return doubt(); },
     restoreAttachmentReceipt() {
-      if (doubt() && delivery?.expected && delivery.echo && delivery.status === 'applied') end('applied');
+      if (doubt() && delivery?.expected && delivery.echo && delivery.status === 'applied') {
+        end('applied');
+        draft.kept?.settled('applied', draft.text);
+      }
     },
     /** The session and its control can take it now. */
     get retries() {

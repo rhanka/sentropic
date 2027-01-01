@@ -52,7 +52,7 @@ export interface RestoredLeft {
 }
 export interface DraftPersistence {
   edited(text: string): void;
-  markLeft(text: string, afterKey?: string, wasEmpty?: boolean): Promise<boolean> | undefined;
+  markLeft(text: string, afterKey?: string, wasEmpty?: boolean, signal?: AbortSignal): Promise<boolean> | undefined;
   settled(outcome: 'applied' | 'refused' | 'cleared', remainingText: string): void;
 }
 
@@ -105,24 +105,19 @@ export async function arrivedInThread(messages: readonly Message[], restored: Re
   const want = restored.text.trim();
   if (!want) return false;
   let start = 0;
-  let anchored = false;
   if (restored.afterDigest) {
     for (let index = messages.length - 1; index >= 0; index--) {
       if (await messageKeyDigest(messages[index].key) === restored.afterDigest) {
         start = index + 1;
-        anchored = true;
         break;
       }
     }
   }
+  if (start === 0 && (restored.afterDigest || !restored.wasEmpty)) return false;
   for (let index = start; index < messages.length; index++) {
     const message = messages[index];
     if (userTextOf(message) !== want) continue;
-    if (anchored || restored.wasEmpty) {
-      if (message.createdAt === undefined || message.createdAt >= restored.leftAt - CLOCK_SKEW_MS) return true;
-    } else if (message.createdAt !== undefined && message.createdAt >= restored.leftAt) {
-      return true;
-    }
+    if (message.createdAt === undefined || message.createdAt >= restored.leftAt - CLOCK_SKEW_MS) return true;
   }
   return false;
 }
@@ -153,6 +148,20 @@ const defaultSchedule = (delayMs: number, run: () => void) => {
   (timer as { unref?: () => void }).unref?.();
   return () => clearTimeout(timer);
 };
+export function withinKeptTime<T>(
+  run: (signal: AbortSignal) => Promise<T> | undefined,
+  delayMs: number,
+  schedule = defaultSchedule,
+): Promise<T | undefined> | undefined {
+  const controller = new AbortController();
+  const operation = run(controller.signal);
+  if (!operation) return;
+  let cancel: () => void;
+  const deadline = new Promise<undefined>((resolve) => {
+    cancel = schedule(delayMs, () => { controller.abort(); resolve(undefined); });
+  });
+  return Promise.race([operation.catch(() => undefined), deadline]).finally(() => cancel());
+}
 export interface KeptDraftsOptions {
   readonly kept: KeptStore;
   readonly now?: () => number;
@@ -177,10 +186,15 @@ export function createKeptDrafts(options: KeptDraftsOptions) {
   const dropLocal = (hide: boolean) => { clearDirty(); records.clear(); guard = null; hidden = hide; };
   const cancelDirty = (digest: string) => { dirty.get(digest)?.cancel?.(); dirty.delete(digest); };
 
-  const writeRecord = async (record: KeptMessageRecord, current: KeptGuard): Promise<boolean> => {
+  const writeRecord = async (record: KeptMessageRecord, current: KeptGuard, signal?: AbortSignal): Promise<boolean> => {
     if (utf8.encode(record.text).length > REMOTE_DRAFT_MAX_BYTES) return false;
-    const res = await kept.putText(REMOTE_DRAFT_PREFIX + record.digest, record, current, REMOTE_DRAFT_MAX_SESSIONS, acceptWrite(record.updatedAt));
-    if (res !== 'written') return false;
+    if (signal?.aborted || guard !== current || !isActive()) return false;
+    const accepts = acceptWrite(record.updatedAt);
+    const res = await kept.putText<KeptMessageRecord>(
+      REMOTE_DRAFT_PREFIX + record.digest, record, current, REMOTE_DRAFT_MAX_SESSIONS,
+      (existing) => guard === current && accepts(existing), signal,
+    );
+    if (res !== 'written' || signal?.aborted || guard !== current) return false;
     records.set(record.digest, record);
     kept.notifyTextsChanged(current.generation);
     return true;
@@ -228,10 +242,11 @@ export function createKeptDrafts(options: KeptDraftsOptions) {
     get: (digest: string) => (hidden ? undefined : records.get(digest)),
     list: () => (hidden ? [] : [...records.values()]),
     hasWaiting: () => !hidden && (records.size > 0 || [...dirty.values()].some((item) => item.text.trim().length > 0)),
-    async sync(person: string, sessionEndsAt?: number) {
+    async sync(person: string, sessionEndsAt?: number, signal?: AbortSignal) {
       clearDirty(); records.clear();
       if (!kept.isInstalled()) { guard = null; hidden = false; return null; }
       const synced = await kept.syncOwner({ person, sessionEndsAt });
+      if (signal?.aborted) return null;
       if (!synced) { guard = null; hidden = false; return null; }
       guard = { person, generation: synced.generation };
       hidden = synced.expired;
@@ -259,7 +274,7 @@ export function createKeptDrafts(options: KeptDraftsOptions) {
       dirty.set(digest, entry);
     },
     flushAll: async () => { await Promise.all([...dirty.keys()].map(flushOne)); },
-    markLeft(digest: string, text: string, title: string, afterKey?: string, wasEmpty?: boolean): Promise<boolean> | undefined {
+    markLeft(digest: string, text: string, title: string, afterKey?: string, wasEmpty?: boolean, signal?: AbortSignal): Promise<boolean> | undefined {
       if (!isActive() || !text.trim() || utf8.encode(text).length > REMOTE_DRAFT_MAX_BYTES) return undefined;
       cancelDirty(digest);
       const current = guard!, leftAt = now();
@@ -268,7 +283,7 @@ export function createKeptDrafts(options: KeptDraftsOptions) {
         return writeRecord({
           digest, text, title, updatedAt: leftAt, state: 'left', leftAt,
           ...(afterDigest ? { afterDigest } : {}), ...(wasEmpty ? { wasEmpty: true } : {}), windowId,
-        }, current);
+        }, current, signal);
       })();
     },
     settle(digest: string, outcome: 'applied' | 'refused' | 'cleared', remainingText: string, title: string) {
@@ -278,15 +293,20 @@ export function createKeptDrafts(options: KeptDraftsOptions) {
       if (outcome === 'cleared' || !remainingText.trim()) void dropRecord(digest, current, updatedAt);
       else void writeRecord({ digest, text: remainingText, title, updatedAt, state: 'draft', windowId }, current);
     },
-    remove(digest: string) {
-      const had = dirty.has(digest) || records.has(digest);
-      cancelDirty(digest);
-      records.delete(digest);
-      if (had && isActive()) void dropRecord(digest, guard!);
+    remove(digest: string, text: string) {
+      if (dirty.get(digest)?.text === text) cancelDirty(digest);
+      if (!isActive()) return;
+      const current = guard!;
+      const record = records.get(digest);
+      if (record?.text === text) records.delete(digest);
+      void kept.deleteText<KeptMessageRecord>(REMOTE_DRAFT_PREFIX + digest, current, (existing) =>
+        existing?.text === text && (!record ||
+          (existing.updatedAt === record.updatedAt && existing.windowId === record.windowId)),
+      ).then((deleted) => { if (deleted) kept.notifyTextsChanged(current.generation); });
     },
     async markUnauthorized() { if (!kept.isInstalled()) return; clearDirty(); records.clear(); hidden = true; await kept.clearCopies(); },
     clearLocal: () => dropLocal(false),
-    dispose() { clearDirty(); stopListening(); },
+    dispose() { dropLocal(true); stopListening(); },
   };
 }
 export type KeptDrafts = ReturnType<typeof createKeptDrafts>;
@@ -297,7 +317,7 @@ export type KeptDrafts = ReturnType<typeof createKeptDrafts>;
  * They stay in the memory of this page only, and leave it with the session, its share or the account.
  */
 export function draftBook(
-  lose: (text: string, from: Kept) => void = () => {},
+  lose: (text: string, from: Kept, digest?: string | Promise<string>) => void = () => {},
   options: { readonly kept?: KeptDrafts; readonly titleOf?: (from: Kept) => string; readonly onHydrate?: () => void } = {},
 ) {
   const kept = new Map<string, Kept>();
@@ -308,10 +328,10 @@ export function draftBook(
   };
   const key = (nodeId: string, sid: string) => JSON.stringify([nodeId, sid]);
   const title = (one: Kept) => options.titleOf?.(one) ?? '';
-  const dropKept = (one: Kept) => {
-    if (!options.kept) return;
-    if (one.digest) options.kept.remove(one.digest);
-    else if (one.conversation.text) void sessionDigest(one.nodeId, one.row).then((d) => options.kept!.remove(d));
+  const giveBack = (one: Kept) => {
+    if (!one.conversation.text) return;
+    const digest = options.kept?.isActive() ? one.digest ?? ensureDigest(one, false) : undefined;
+    lose(one.conversation.text, one, digest);
   };
   const applyRecord = (one: Kept, record: KeptMessageRecord): boolean => {
     if (one.conversation.text || one.conversation.sent) return false;
@@ -346,10 +366,10 @@ export function draftBook(
         if (one.digest) store.scheduleEdit(one.digest, text, title(one));
         else void ensureDigest(one, false).then((d) => store.scheduleEdit(d, text, title(one)));
       },
-      markLeft(text, afterKey, wasEmpty) {
+      markLeft(text, afterKey, wasEmpty, signal) {
         if (!store.isActive()) return undefined;
-        if (one.digest) return store.markLeft(one.digest, text, title(one), afterKey, wasEmpty);
-        return ensureDigest(one, false).then((d) => store.markLeft(d, text, title(one), afterKey, wasEmpty) ?? false);
+        if (one.digest) return store.markLeft(one.digest, text, title(one), afterKey, wasEmpty, signal);
+        return ensureDigest(one, false).then((d) => store.markLeft(d, text, title(one), afterKey, wasEmpty, signal) ?? false);
       },
       settled(outcome, remainingText) {
         if (!store.isActive()) return;
@@ -365,8 +385,7 @@ export function draftBook(
       // The same session can come back with another run or another share: this text was not for it.
       if (found && runOf(found.row) === runOf(row)) { follow(found, row); return found; }
       if (found) {
-        if (found.conversation.text) lose(found.conversation.text, found);
-        dropKept(found);
+        giveBack(found);
       }
       const fresh: Kept = { nodeId, row, named: row, conversation: { text: '' }, terminal: { text: '' } };
       bind(fresh);
@@ -382,8 +401,7 @@ export function draftBook(
     forget(nodeId: string, sid: string) {
       const found = kept.get(key(nodeId, sid));
       if (found) {
-        if (found.conversation.text) lose(found.conversation.text, found);
-        dropKept(found);
+        giveBack(found);
         found.conversation.text = found.terminal.text = '';
         found.conversation.files = found.conversation.fileError = undefined;
         found.conversation.sent = found.conversation.unsure = found.conversation.deliveries = undefined;

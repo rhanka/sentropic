@@ -24,7 +24,7 @@ export interface KeptTx {
 }
 export interface KeptBackend {
   readonly available: boolean;
-  transaction<T>(stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T, existingOnly?: boolean): Promise<T>;
+  transaction<T>(stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T, existingOnly?: boolean, signal?: AbortSignal): Promise<T>;
   close(): void;
 }
 export function isStandaloneApp(
@@ -66,9 +66,13 @@ export function createIndexedDbBackend(name = KEPT_DB_NAME): KeptBackend {
   });
   return {
     get available() { return typeof indexedDB !== 'undefined'; },
-    async transaction<T>(stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T, existingOnly = false) {
+    async transaction<T>(stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T, existingOnly = false, signal?: AbortSignal) {
+      signal?.throwIfAborted();
       const db = await open(existingOnly);
+      signal?.throwIfAborted();
       const tx = db.transaction([...stores], mode);
+      const abort = () => { try { tx.abort(); } catch { /* already finished */ } };
+      signal?.addEventListener('abort', abort, { once: true });
       const done = new Promise<void>((resolve, reject) => {
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error ?? new Error('idb_tx_error'));
@@ -91,9 +95,9 @@ export function createIndexedDbBackend(name = KEPT_DB_NAME): KeptBackend {
         return result;
       } catch (error) {
         done.catch(() => {});
-        try { tx.abort(); } catch { /* already finished */ }
+        abort();
         throw error;
-      }
+      } finally { signal?.removeEventListener('abort', abort); }
     },
     close() {
       const current = opened;
@@ -115,8 +119,9 @@ export function createMemoryBackend(options: { refuseWrites?: boolean; failOpen?
     data,
     get available() { return !options.failOpen; },
     setRefuseWrites(value: boolean) { refuseWrites = value; },
-    transaction<T>(_stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T) {
+    transaction<T>(_stores: readonly KeptStoreName[], mode: 'readonly' | 'readwrite', run: (tx: KeptTx) => Promise<T> | T, _existingOnly?: boolean, signal?: AbortSignal) {
       const execute = async () => {
+        signal?.throwIfAborted();
         if (options.failOpen || (mode === 'readwrite' && refuseWrites)) throw new Error('store_refused');
         const snapshot = mode === 'readwrite' ? { owner: new Map(data.owner), texts: new Map(data.texts), copies: new Map(data.copies) } : null;
         const tx: KeptTx = {
@@ -126,7 +131,11 @@ export function createMemoryBackend(options: { refuseWrites?: boolean; failOpen?
           clear: async (store) => { data[store].clear(); },
           entries: async (store) => [...data[store].entries()].map(([key, value]) => ({ key, value: clone(value) as never })),
         };
-        try { return await run(tx); } catch (error) {
+        try {
+          const result = await run(tx);
+          signal?.throwIfAborted();
+          return result;
+        } catch (error) {
           if (snapshot) for (const name of ALL_STORES) { data[name].clear(); for (const [k, v] of snapshot[name]) data[name].set(k, v); }
           throw error;
         }
@@ -215,6 +224,7 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
     guard: KeptGuard,
     maxCount?: number,
     accept?: (existing: T | undefined) => boolean,
+    signal?: AbortSignal,
   ): Promise<KeptWriteResult> => {
     if (!installed() || !backend.available || needsErase()) return 'refused';
     try {
@@ -225,7 +235,7 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
         if (maxCount !== undefined && existing === undefined && (await tx.entries(store)).length >= maxCount) return 'refused';
         await tx.put(store, key, value);
         return 'written';
-      });
+      }, false, signal);
     } catch { return 'refused'; }
   };
   const listEntries = async <T>(store: 'texts' | 'copies', guard: { person: string; generation?: number }) => {
@@ -313,8 +323,8 @@ export function openKeptStore(options: KeptStoreOptions = {}) {
         return true;
       }
     },
-    putText: <T>(key: string, value: T, guard: KeptGuard, maxCount?: number, accept?: (existing: T | undefined) => boolean) =>
-      putEntry('texts', key, value, guard, maxCount, accept),
+    putText: <T>(key: string, value: T, guard: KeptGuard, maxCount?: number, accept?: (existing: T | undefined) => boolean, signal?: AbortSignal) =>
+      putEntry('texts', key, value, guard, maxCount, accept, signal),
     listTexts: <T>(guard: { person: string; generation?: number }) => listEntries<T>('texts', guard),
     async deleteText<T = unknown>(key: string, guard: KeptGuard, accept?: (existing: T | undefined) => boolean): Promise<boolean> {
       if (!installed() || !backend.available) return false;
