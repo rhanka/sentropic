@@ -42,7 +42,7 @@
   - [x] Tests of the vector and of every shape.
 - [x] **Lot 2 — Permission of one phone (W2)**
   - [x] One-use code, stored key, fingerprint in `status`, with tests.
-  - [x] Both ceremonies, verified on the workstation.
+  - [x] Both ceremonies, verified on the workstation, with tests.
 - [ ] **Lot 3 — List, grant and withdrawal (W3)**
   - [ ] Phone list, strict batch grant, withdrawal of exact grants.
 - [ ] **Lot 4 — Link (W4)**
