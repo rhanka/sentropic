@@ -27,7 +27,7 @@ export const messages = {
   'phone.success': { en: "Sessions shared · {n}.", fr: "Sessions partagées · {n}." }, 'phone.success.action': { en: "Undo", fr: "Annuler" },
   'phone.oneShared': { en: "One session shared.", fr: "Une session partagée." }, 'phone.oneShared.action': { en: "Undo", fr: "Annuler" },
   'phone.shared': { en: "This session is shared.", fr: "Cette session est partagée." }, 'phone.shared.action': { en: "Stop sharing", fr: "Ne plus partager" },
-  'phone.confirmStop': { en: "Stop sharing and leave the session running on your workstation?", fr: "Arrêter le partage et laisser la session ouverte sur ton poste ?" }, 'phone.confirmStop.action': { en: "Confirm", fr: "Confirmer" },
+  'phone.confirmStop': { en: "Stop sharing and leave the session running on your workstation?", fr: "Arrêter le partage et laisser la session ouverte sur ton poste ?" },
   'phone.withdrawn': { en: "Shares stopped · {n}. Sessions stay open on your workstation.", fr: "Partages arrêtés · {n}. Les sessions restent ouvertes sur ton poste." }, 'phone.withdrawn.action': { en: "Back to sessions", fr: "Retour aux sessions" },
   'phone.code': { en: "Wrong, used or expired code.", fr: "Code incorrect, déjà utilisé ou expiré." }, 'phone.code.action': { en: "Re-enter code", fr: "Ressaisir le code" },
   'phone.cancelled': { en: "Verification cancelled or refused.", fr: "Vérification interrompue ou refusée." }, 'phone.cancelled.action': { en: "Try again", fr: "Réessayer" },
@@ -49,12 +49,12 @@ export const messages = {
   'phone.uncertain': { en: "Result unknown. Check what is shared before retrying.", fr: "Résultat inconnu. Vérifie les partages avant de réessayer." }, 'phone.uncertain.action': { en: "View list", fr: "Revoir la liste" },
   'phone.uncertainKey': { en: "Authorization uncertain.", fr: "Autorisation incertaine." }, 'phone.uncertainKey.action': { en: "Check access", fr: "Vérifier l’accès" },
   'phone.registered': { en: "Registered fingerprint · {f}. You can compare it on your workstation with h2a remote status.", fr: "Empreinte enregistrée · {f}. Tu peux la comparer sur ton poste avec h2a remote status." }, 'phone.registered.action': { en: "Back to sessions", fr: "Retour aux sessions" },
-  'phone.disclosure': { en: "You can control these sessions here. The site receives what is displayed and what you type, secrets included. For conversations it also receives past and future messages and tool activity.", fr: "Tu peux piloter ces sessions ici. Le site reçoit ce qui s’affiche et ce que tu tapes, secrets compris. Pour les conversations, il reçoit aussi les messages et les actions des outils, passés et futurs." },
+  'phone.disclosure': { en: "You can control these sessions here. The site receives what is displayed and what you type, secrets included. For conversations it also receives messages and tool activity, past and future.", fr: "Tu peux piloter ces sessions ici. Le site reçoit ce qui s’affiche et ce que tu tapes, secrets compris. Pour les conversations, il reçoit aussi les messages et les actions des outils, passés et futurs." },
   'phone.counts': { en: "In protected folders · {k} · Excluded · {e} · Others not shown · {o}", fr: "Dans les dossiers protégés · {k} · Exclues · {e} · Autres non affichées · {o}" },
-  'phone.conversation': { en: "Messages visible", fr: "Messages lisibles" },
-  'phone.terminal': { en: "Terminal only", fr: "Terminal seul" },
+  'phone.conversation': { en: "{name} · {tool} · Messages visible", fr: "{name} · {tool} · Messages lisibles" },
+  'phone.terminal': { en: "{name} · {tool} · Terminal only", fr: "{name} · {tool} · Terminal seul" },
   'phone.separate': { en: "Share individually", fr: "À partager séparément" },
-  'phone.share': { en: "Share", fr: "Partager" },
+  'phone.share': { en: "Share", fr: "Partager" }, 'phone.shareName': { en: "Share {name}", fr: "Partager {name}" },
   'phone.openBrowser': { en: "Open in browser", fr: "Ouvrir dans le navigateur" },
   // Header and connection
   'language.label': { en: 'Language', fr: 'Langue' },
@@ -210,8 +210,8 @@ export const messages = {
   // An empty list says why, and what to do next.
   'sessions.loading': { en: 'Loading your sessions…', fr: 'Chargement de tes sessions…' },
   'sessions.none': {
-    en: 'Your workstation is connected, but no session is shared. After a restart, they have to be shared again on the workstation.',
-    fr: 'Ton poste est connecté, mais aucune session n’est partagée. Après un redémarrage, il faut les partager de nouveau sur le poste.',
+    en: 'Your workstation is connected, but no session is shared.',
+    fr: 'Ton poste est connecté, mais aucune session n’est partagée.',
   },
   'sessions.lost': { en: 'The sessions from before the interruption are no longer shared.', fr: 'Les sessions d’avant la coupure ne sont plus partagées.' },
   // The open session is not the one of the list any more: the person comes back to the list.
@@ -313,26 +313,11 @@ export const messages = {
   // Empty page
   'empty.resuming': { en: 'The site resumes by itself.', fr: 'Le site reprend seul.' },
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
-  'empty.guide': { en: 'Commands to run on the workstation', fr: 'Commandes à lancer sur le poste' },
-  // The program of the workstation starts empty: it is started first, then each session is shared again, then it opens here.
-  'empty.lines': {
-    en: 'Run these commands in order on your workstation. Run line 1 only once per window.',
-    fr: 'Sur ton poste, exécute ces commandes dans l’ordre. La ligne 1 ne sert qu’une fois par fenêtre.',
-  },
-  'empty.redo': { en: 'If the workstation is not back after one minute, do lines 2 and 3 again.', fr: 'Si le poste n’est pas revenu au bout d’une minute, refais les lignes 2 et 3.' },
-  'empty.shareAgain': {
-    en: 'Once the workstation is back, share each session again, with its native name instead of SESSION_NAME. Then open it here.',
-    fr: 'Une fois le poste revenu, partage de nouveau chaque session, avec son nom d’origine à la place de SESSION_NAME. Ouvre-la ensuite ici.',
-  },
-  'empty.copy': { en: 'Copy', fr: 'Copier' },
-  'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
   'empty.textOf': { en: 'Text written for “{name}”', fr: 'Texte écrit pour «\u00a0{name}\u00a0»' },
   'empty.textKept': { en: 'Could not copy the text written for “{name}”.', fr: 'Impossible de copier le texte écrit pour «\u00a0{name}\u00a0».' },
-  'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
   'empty.open': { en: 'Select a shared session to open its conversation.', fr: 'Sélectionne une session partagée pour ouvrir sa conversation.' },
   'empty.waiting': { en: 'No sessions available', fr: 'Aucune session disponible' },
-  'empty.share': { en: 'On the workstation, run this command for each session, with its native name instead of SESSION_NAME.', fr: 'Sur le poste, lance cette commande pour chaque session, avec son nom d’origine à la place de SESSION_NAME.' },
 
   // Terminal
   'terminal.close': { en: 'Close terminal', fr: 'Fermer le terminal' },

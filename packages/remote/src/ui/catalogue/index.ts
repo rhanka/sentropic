@@ -6,7 +6,7 @@ import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { defineElements } from '../ds/elements.ts';
 import { sign } from '../ds/icons.ts';
 import { localeOf, localizeTexts, setText, t } from '../i18n/text.ts';
-import { action } from '../session-controls/view.ts';
+import { action, confirmation } from '../session-controls/view.ts';
 import type { RecoveryChallenge } from '../step-up/port.ts';
 import { readRecoveryChallenge } from '../step-up/port.ts';
 import { openTerminal } from '../terminal/view.ts';
@@ -26,13 +26,15 @@ import { mountShell } from '#remote-shell';
 import type { Shortcut } from '../shell/Shell.svelte.js';
 import type { ShellMount } from '#remote-shell';
 import { sessionEmptyState } from './empty.ts';
-import type { SiteConnection } from './empty.ts';
+import { phonePanel } from './phone.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
 /** The longest of these waits while the person looks at the page. */
 const SEEN_DELAY_MS = 4_000;
 /** The site names the workstations it knows right after the connection. A silence as long means none. */
 export const ANNOUNCE_MS = 1_500;
+/** What the site takes as the name of a workstation in a request of the phone. */
+const NODE_ID = /^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
 
 export interface ConnectionStateDetail {
@@ -167,6 +169,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
   const catalogue = catalogueView(nodes, open, showRepository, shell);
+  const phone = phonePanel(doc, options.fetchImpl ?? globalThis.fetch.bind(globalThis), () => syncPane());
+  const withdrawal = action(bar, 'phone.shared.action', () => confirmStop.show('phone.confirmStop'));
+  /** Its open session closes with its share. The answer is read above the list. */
+  const confirmStop = confirmation(bar, 'phone.shared', () => {
+    const { sid, row: { shareRevision } } = activeRow!;
+    void phone.withdraw([[sid, shareRevision!]]).then(() => { if (list.hidden) showPane('portfolios'); });
+  });
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
@@ -183,7 +192,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     else if (ready && catalogue.announced) {
       absent.see([...(catalogue.linked ? [] : ['']), ...(activeRow && catalogue.away(activeRow.nodeId) ? [activeRow.nodeId] : [])]);
     }
-    // The commands are only for what is said: beside a session, its terminal says it.
+    // Beside a session, its terminal says it.
     const missing = activeRow ? active?.absent() : absence('');
     const repository = !closed && !resuming ? catalogue.repository() : undefined;
     const repositoryPanel = repository && {
@@ -194,7 +203,15 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     };
     catalogue.hush(closed || resuming);
     workspace.dataset.hasSessions = String(catalogue.available);
-    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming, repositoryPanel);
+    const vacant = ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced);
+    empty.update(vacant, missing, catalogue.available, resuming, repositoryPanel);
+    const { node } = catalogue;
+    phone.see(ready && hint && serves(hint) && node && NODE_ID.test(node) ? { connection: hint.phone, node } : undefined, !catalogue.size);
+    const place = vacant && !missing && !catalogue.available && !repository && !drawer ? empty.panel : notice;
+    if (!phone.visible) phone.panel.remove();
+    else if (phone.panel.parentElement !== place) place.append(phone.panel);
+    withdrawal.hidden = !phone.ready || activeRow?.nodeId !== node || !activeRow?.row.shareRevision;
+    if (withdrawal.hidden) confirmStop.hide();
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
@@ -273,7 +290,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     else shell.chrome.querySelector<HTMLButtonElement>('[aria-haspopup=dialog]')?.focus();
     opener = undefined;
   }
-  bar.append(about, empty.guide);
+  bar.prepend(about);
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
   // Back on this page or on the network: do not sit out the rest of the wait. This try can come before the network answers,
@@ -442,6 +459,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       left = undefined;
       drafts.clear();
       closeTerminal();
+      phone.clear();
       for (const item of notice.querySelectorAll('.remote-text')) item.remove();
       catalogue.clear(false);
       if (row) previous?.send({ t: 'term.close', ch: row.ch, sid: row.sid });
@@ -471,6 +489,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // The names were waited for in vain while everything was closed here.
     if (previous && !serves(previous) && serves(hint) && !catalogue.announced) awaitNames();
     const stopped = sleptThrough(hint) || hint.latches.killed;
+    if (hint.latches.killed) phone.clear();
     syncPane();
     // Every hint re-evaluates the write controls (grant held / lease expiry).
     active?.hintUpdated();
@@ -580,7 +599,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                 const repository = catalogue.repository();
                 if (repository) {
                   if (!repository.away && repository.claims.length === 1 && repository.choices.length === 1) catalogue.openEntry(repository.choices[0].id);
-                } else if (autoSelect && !drawer && !left) {
+                } else if (autoSelect && !drawer && !left && !phone.engaged) {
                   const preferred = catalogue.preferred();
                   if (preferred) open(preferred.nodeId, preferred.row);
                 }
@@ -608,12 +627,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     /** The person has stopped everything, or the site has said what became of it. */
     stopChanged: follow,
     // This answer took a longer way than the list of the workstations: without one now, there is none.
-    setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); settle(); },
+    siteAnswered: settle,
     localize() {
       shell.localize();
       catalogue.localize();
       active?.localize();
       localizeTexts(root);
+      localizeTexts(phone.panel);
       syncPane();
     },
     visibilityChanged() { active?.visibilityChanged(); },

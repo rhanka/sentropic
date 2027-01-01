@@ -50,7 +50,7 @@
   - [x] Route the phone endpoint at the edge and cover number expiry, audit failure and a silent workstation.
   - [x] Add the requests and refusals of the phone panel.
   - [x] Add the authorization, sharing and withdrawal screens of the phone panel.
-  - [ ] Wire catalogue authorization, sharing and withdrawals.
+  - [x] Wire catalogue authorization, sharing and withdrawals.
   - [ ] Remove the restart recipe from the empty page.
   - [ ] Align the workstation absence and language tests.
   - [ ] Align the shell and browser tests with the empty page.
