@@ -199,6 +199,9 @@ const toRefreshMaxSessionAgeSeconds = (value: unknown): number | null => {
 };
 
 export const toOauthClientRecord = (row: typeof oauthClients.$inferSelect): OauthClientRecord => ({
+  clientMetadataCheckedAt: row.clientMetadataCheckedAt ?? null,
+  clientMetadataDocumentDigest: row.clientMetadataDocumentDigest ?? null,
+  clientMetadataDocumentUrl: row.clientMetadataDocumentUrl ?? null,
   allowedScopes: row.allowedScopes,
   allowedUserIds: row.allowedUserIds ?? [],
   clientId: row.clientId,
