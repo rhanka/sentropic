@@ -6,7 +6,7 @@
   import { clearPendingSignOut, openKeptStore, readPendingSignOut, recordPendingSignOut, shouldFinishSignOut } from '@sentropic/site-header/kept';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, artifactPublication, downloadComments, loginUrl, pageError, pages, requestLogout, requestStatus, siteLogin, type SiteAccount } from './api.ts';
-  import { createCommentOutbox, type OutboxSnapshot } from './outbox.ts';
+  import { createCommentOutbox, type OutboxRecord, type OutboxSnapshot } from './outbox.ts';
   import { languagePreference, locale, setLocale, translate } from './locale.ts';
   import Reader from './Reader.svelte';
   import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -35,23 +35,37 @@
   const kept = openKeptStore();
   let outboxState = $state<OutboxSnapshot>({ items: [], hidden: false, sessionEnded: false });
   let offlineSignedOut = $state(false);
+  let eraseFailed = $state(false);
+  let starting = $state(true);
   let signOutConfirm = $state(false);
   let signOutBusy = $state(false);
+  let signOutOpener: HTMLElement | null = null;
   const visibleOutbox = $derived(outboxState.hidden ? [] : outboxState.items);
+  const waitingComments = $derived(visibleOutbox.filter((item) => item.status === 'waiting'));
   const outbox = createCommentOutbox({
     kept,
     onChange: (next) => { outboxState = next; },
-    onSent: ({ pageId }) => { readerView?.refreshComments(pageId); },
+    onSent: (record, receipt) => { readerView?.showSentComment(record, receipt); },
     onPersonMismatch: () => { void resyncAccount(); },
   });
+
+  async function eraseKept() {
+    outbox.clearLocal();
+    eraseFailed = !await kept.erase() && !await kept.erase();
+  }
+
+  async function startAccount() {
+    if (kept.needsErase()) await eraseKept();
+    starting = false;
+    return reader && !artifactId ? null : resolveAccount();
+  }
 
   async function resolveAccount(): Promise<SiteAccount | null> {
     const pending = readPendingSignOut();
     const current = await siteLogin.siteAccount();
     if (!pending) return current;
     if (!shouldFinishSignOut(pending, current)) { clearPendingSignOut(); return current; }
-    await kept.erase();
-    outbox.clearLocal();
+    if (!eraseFailed) await eraseKept();
     try {
       const url = await requestLogout();
       clearPendingSignOut();
@@ -64,12 +78,18 @@
     }
   }
 
-  async function resyncAccount() {
-    try { account = await siteLogin.siteAccount(); await outbox.sync(account); } catch { /* wait for next contact */ }
+  let accountRead: Promise<void> | undefined;
+  function resyncAccount() {
+    return accountRead ??= siteLogin.siteAccount().then((current) => {
+      if (signOutBusy || offlineSignedOut) return;
+      const changed = account?.person !== current?.person || account?.sessionEndsAt !== current?.sessionEndsAt;
+      account = current;
+      if (changed) void outbox.sync(current);
+    }, () => {}).finally(() => { accountRead = undefined; });
   }
 
-  const accountReady = reader && !artifactId ? Promise.resolve(null) : resolveAccount();
   let account = $state<SiteAccount | null>(null);
+  const accountReady = startAccount();
   let sharingOpen = $state(false);
   // Reader comments entry point: opening the panel through the header button
   // is the only way to reach threads whose block is off-screen (no pin) and
@@ -153,7 +173,11 @@
   function signOut() {
     error = '';
     copyStatus = '';
-    if (outbox.hasPending()) { signOutConfirm = true; return; }
+    if (outbox.hasPending()) {
+      signOutOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      signOutConfirm = true;
+      return;
+    }
     void performSignOut();
   }
 
@@ -164,8 +188,7 @@
     const mark = account?.person && account.sessionEndsAt
       ? { person: account.person, sessionEndsAt: account.sessionEndsAt }
       : stored?.person && stored.sessionEndsAt ? { person: stored.person, sessionEndsAt: stored.sessionEndsAt } : null;
-    await kept.erase();
-    outbox.clearLocal();
+    await eraseKept();
     try {
       const url = await requestLogout();
       clearPendingSignOut();
@@ -176,6 +199,12 @@
       else if (kept.isInstalled() && (status === undefined || status >= 500)) { if (mark) recordPendingSignOut(mark); account = null; offlineSignedOut = true; }
       else error = pageError(cause, $translate('Impossible de se déconnecter.', 'Could not sign out.'));
     } finally { signOutBusy = false; }
+  }
+
+  async function cancelSignOut() {
+    signOutConfirm = false;
+    await tick();
+    signOutOpener?.focus({ preventScroll: true });
   }
 
   async function copyOutboxText(text: string) {
@@ -321,37 +350,57 @@
     {@render header()}
   {/if}
 
-  {#if error || copyStatus || offlineSignedOut || outboxState.sessionEnded || visibleOutbox.length}
+  {#if error || copyStatus || offlineSignedOut || eraseFailed || outboxState.sessionEnded || visibleOutbox.length}
     <div class="header-feedback">
       {#if error}<Alert tone="error" title={error} />{:else if copyStatus}<Alert tone="success" title={copyStatus} />{/if}
-      {#if offlineSignedOut}
+      {#if eraseFailed}
+        <Alert tone="error" title={$translate('Copies non effacées. Réessaie.', 'Copies not erased. Try again.')}>
+          {#snippet actions()}
+            <Button size="sm" variant="secondary" onclick={() => void eraseKept()}>{$translate('Réessayer', 'Try again')}</Button>
+          {/snippet}
+        </Alert>
+      {:else if offlineSignedOut}
         <Alert title={$translate('Copies effacées. La déconnexion finira quand l’app sera en ligne.', 'Copies erased. Sign-out will finish when the app is online.')} />
       {/if}
       {#if outboxState.sessionEnded}
         <Alert tone="error" title={$translate('Session terminée. Reconnecte-toi au retour du réseau.', 'Session ended. Sign in once you are back online.')} />
       {/if}
-      {#each visibleOutbox as item (item.id)}
-        <Alert tone={item.status === 'waiting' ? undefined : 'error'}
-          title={item.status === 'waiting'
-            ? $translate('En attente. Il partira quand l’app sera ouverte et en ligne.', 'Waiting. It will be sent when the app is open and online.')
-            : $translate('Non envoyé. Ton texte reste ici.', 'Not sent. Your text stays here.')}>
-          {#if item.pageTitle}<p class="outbox-title">{item.pageTitle}</p>{/if}
-          <p class="outbox-text">{item.text}</p>
-          {#snippet actions()}
-            <Button size="sm" variant="secondary" onclick={() => void copyOutboxText(item.text)}>{$translate('Copier le texte', 'Copy text')}</Button>
-            <Button size="sm" variant="secondary" onclick={() => void outbox.remove(item.id)}>{$translate('Supprimer', 'Delete')}</Button>
-          {/snippet}
+      {#snippet keptText(item: OutboxRecord)}
+        {#if item.pageTitle}<p class="outbox-title">{item.pageTitle}</p>{/if}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard scrolling for long comments.) -->
+        <div class="outbox-text" role="region" tabindex="0" aria-label={$translate('Texte du commentaire', 'Comment text')}>{item.text}</div>
+        <div class="outbox-actions">
+          <Button size="sm" variant="secondary" onclick={() => void copyOutboxText(item.text)}>{$translate('Copier le texte', 'Copy text')}</Button>
+          <Button size="sm" variant="secondary" onclick={() => void outbox.remove(item.id)}>{$translate('Supprimer', 'Delete')}</Button>
+        </div>
+      {/snippet}
+      {#if waitingComments.length}
+        <Alert title={waitingComments.length === 1
+          ? $translate('En attente. Il partira quand l’app sera ouverte et en ligne.', 'Waiting. It will be sent when the app is open and online.')
+          : $translate(`${waitingComments.length} commentaires en attente. Ils partiront quand l’app sera ouverte et en ligne.`,
+            `${waitingComments.length} comments waiting. They will be sent when the app is open and online.`)}>
+          <details open={waitingComments.length === 1}>
+            <summary>{$translate('Commentaires en attente', 'Waiting comments')} ({waitingComments.length})</summary>
+            <ul class="outbox-list">
+              {#each waitingComments as item (item.id)}<li>{@render keptText(item)}</li>{/each}
+            </ul>
+          </details>
+        </Alert>
+      {/if}
+      {#each visibleOutbox.filter((item) => item.status !== 'waiting') as item (item.id)}
+        <Alert tone="error" title={$translate('Non envoyé. Ton texte reste ici.', 'Not sent. Your text stays here.')}>
+          {@render keptText(item)}
         </Alert>
       {/each}
     </div>
   {/if}
 
-  {#if !offlineSignedOut}
+  {#if !starting && !offlineSignedOut && !eraseFailed}
     {#if reader}
       <Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount}
-        {accountReady} onLegacyAccount={(current) => { account = current; }}
+        {accountReady} siteAccount={account} onLegacyAccount={(current) => { account = current; }}
         headerPinned={pinned} {headerHidden} {standalone} {onHeaderRequest} bind:headerRequired
-        {outbox} onUnauthorized={() => void outbox.markUnauthorized()} onPersonChanged={() => void resyncAccount()} />
+        {outbox} onUnauthorized={() => void outbox.markUnauthorized()} onPersonChanged={resyncAccount} />
     {:else}
       <Upload {accountReady} />
     {/if}
@@ -381,5 +430,5 @@
 {/if}
 {#if signOutConfirm}
   <ConfirmationDialog title={$translate('Ton texte non envoyé sera effacé.', 'Your unsent text will be erased.')}
-    danger busy={signOutBusy} onaccept={() => void performSignOut()} oncancel={() => { signOutConfirm = false; }} />
+    danger busy={signOutBusy} onaccept={() => void performSignOut()} oncancel={cancelSignOut} />
 {/if}
