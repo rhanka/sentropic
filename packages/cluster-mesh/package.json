@@ -51,6 +51,10 @@
       "types": "./ui/auth-flow.ts",
       "import": "./ui/auth-flow.ts"
     },
+    "./ui/speech": {
+      "types": "./ui/speech.ts",
+      "import": "./ui/speech.ts"
+    },
     "./ui/LoginScreen.svelte": {
       "types": "./ui/LoginScreen.svelte.d.ts",
       "svelte": "./ui/LoginScreen.svelte",
