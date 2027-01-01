@@ -32,4 +32,5 @@ export interface ReaderHost {
   phrase(what: 'hands-free' | 'waiting'): Line;
   /** The request that waits for the person now. */
   waiting(): string | undefined;
+  changed(now: Reading): void;
 }
