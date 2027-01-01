@@ -1,10 +1,10 @@
-# Feature: Measure linear growth in Pages public-rules load test
+# Feature: Stabilize Pages load and Text-tool selection tests
 
 ## Objective
-Replace the fixed 10 s wall-clock limit in `packages/pages/tests/public-rules-load.test.ts` with a machine-speed-independent comparison between full (4 MiB) and quarter (1 MiB) input sizes, while keeping all verdict checks, diagnostics, and the 120 s overall timeout.
+Replace the fixed 10 s wall-clock limit in `packages/pages/tests/public-rules-load.test.ts` with a machine-speed-independent linearity check, and wait for the newly armed Text tool's visible hover before clicking in `packages/pages/tests/fixtures/any-page/gestures.ts`.
 
 ## Scope / Guardrails
-- Scope limited to `packages/pages/tests/public-rules-load.test.ts` and `BRANCH.md`.
+- Scope limited to `packages/pages/tests/public-rules-load.test.ts`, `packages/pages/tests/fixtures/any-page/gestures.ts`, and `BRANCH.md`.
 - Worktree isolated at `tmp/comment-follow` on branch `fix/pages-load-test`.
 - Do not modify `packages/pages/shell/svelte/src/selection/**` or `packages/pages/.shots/`.
 - Never raise a limit or timeout.
@@ -14,6 +14,7 @@ Replace the fixed 10 s wall-clock limit in `packages/pages/tests/public-rules-lo
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/pages/tests/public-rules-load.test.ts`
+  - `packages/pages/tests/fixtures/any-page/gestures.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -50,7 +51,12 @@ Replace the fixed 10 s wall-clock limit in `packages/pages/tests/public-rules-lo
   - [x] Verify syntax with `node --check --experimental-strip-types`.
   - [x] Verify branch and scope with `make scope-check`.
 
-- [ ] **Lot 2 — Final validation**
+- [x] **Lot 2 — Text tool readiness wait in gesture fixture**
+  - [x] Verified in `capture.js`, `port.ts`, and `ReviewCapture.svelte` that `text` emits `hover` on mouse `pointermove` and older-serial hovers are dropped/cleared.
+  - [x] Wait for visible `.review-marks rect` hover from the newly armed Text tool (mouse only) within existing 1800 ms timeout and with no fixed delay in `packages/pages/tests/fixtures/any-page/gestures.ts`.
+  - [x] Verify syntax with `node --check --experimental-strip-types` and scope with `make scope-check`.
+
+- [ ] **Lot 3 — Final validation**
   - [x] Push branch and open draft PR using `BRANCH.md` as PR body.
   - [ ] Verify branch CI on the PR.
   - [ ] Remove `BRANCH.md`, push, and merge once CI is green.
