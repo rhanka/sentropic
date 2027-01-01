@@ -105,6 +105,14 @@ describe('cluster-mesh subpath import-graph boundary', () => {
     ]);
   });
 
+  it('keeps the memory module out of the remote runner worker import graph', () => {
+    const { files } = collectTransitiveImports('src/workstation/local/h2a/runtime/remote-agent/runner-worker.ts');
+    const offenders = files
+      .map((file) => relative(PKG_ROOT, file))
+      .filter((path) => /(^|\/)(memory-host|engram-memory)(\/|$)/.test(path));
+    expect(offenders).toEqual([]);
+  });
+
   for (const subpath of SUBPATH_CLASSIFICATION) {
     it(`${subpath.name} (${subpath.runtime}) avoids banned server/UI/sqlite deps`, () => {
       const { externals } = collectTransitiveImports(subpath.entry);
