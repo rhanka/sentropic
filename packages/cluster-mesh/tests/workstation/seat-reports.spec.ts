@@ -12,9 +12,12 @@ const event = (used_percent: number, timestamp = new Date(time).toISOString()) =
 });
 
 describe('subscription usage reports', () => {
-  it('uses the Codex event time and primary week, ignoring torn tails and refusing replay and conflicts', () => {
+  it('uses the Codex event time and primary week and refuses torn tails, replay and conflicts', () => {
     const line = event(36);
-    const tail = `invalid\n${line}\n${event(92, new Date(time + 1).toISOString())}`;
+    const unknown = JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', usage_limits: {} } });
+    const tail = `${unknown}\n${line}\n`;
+    expect(parseRollouts([tail + event(92)], time, time - 1, 0)).toEqual(gone('not-understood', 'codex'));
+    expect(parseRollouts([tail + unknown + '\n'], time, time - 1, 0)).toEqual(gone('not-understood', 'codex'));
     expect(parseRollouts([tail], time + 2, time - 1, 0)).toMatchObject({
       cells: [{ period: '7d', reading: { usedPct: 36, measured: time, source: 'rollout' } }],
     });
@@ -101,6 +104,10 @@ Resets: 2026-12-31T21:00:00Z`;
     const refused = [...rows];
     refused[2] = 'Claude and GPT models\tWeekly Limit Remaining\t99%\t';
     expect(parseUsage('agy', refused.join('\n'), time)).toEqual([]);
+    for (const reset of ['unknown', 'Resets: 2027-01-05 19:30 UTC']) {
+      refused[2] = rows[2] + reset;
+      expect(parseUsage('agy', refused.join('\n'), time)).toEqual([]);
+    }
   });
 
   it('reads a Claude Code week with a day piece and no session line', () => {

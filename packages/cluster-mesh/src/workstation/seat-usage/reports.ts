@@ -44,7 +44,7 @@ function agy(text: string, now: number): Cell[] {
       const remaining = new RegExp(`^[\\s:|│]*${pct}\\s*%`).exec(field);
       const resets = field.match(new RegExp(datePattern, 'g'));
       const reset = resets?.length === 1 ? parseInstant(resets[0]) : null;
-      const emptyReset = !resets?.length;
+      const emptyReset = remaining && /^[\s|│]*(?:Resets?[ \t]*:?[ \t]*)?[\s|│]*$/i.test(field.slice(remaining[0].length));
       const id = `${pool}/${period}`;
       cells.set(id, !cells.has(id) && remaining && (reset !== null || (emptyReset && Number(remaining[1]) === 100))
         ? sample(pool, period, 100 - Number(remaining[1]), now, reset, 'usage') : null);

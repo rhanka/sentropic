@@ -104,16 +104,26 @@ it('reads the newest Codex journal in a 200-file tree and detects a newer unknow
   expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 42, measured: observed } }] });
   expect(read(observed)).toEqual({ idle: true });
   write('rollout-new.jsonl', 'changed_form', observed + 1000);
-  // A journal with no token_count at all says nothing and is skipped.
-  expect(read()).toMatchObject({ cells: [{ reading: { usedPct: 42, measured: observed } }] });
-  expect(read(observed)).toEqual({ idle: true });
-  rmSync(join(folder, 'rollout-new.jsonl'));
+  const codexGone = { issue: 'unavailable', unavailable: { reason: 'not-understood', command: 'codex' } };
+  expect(read()).toEqual(codexGone);
+  expect(read(observed)).toEqual(codexGone);
+  const newer = join(folder, 'rollout-new.jsonl');
+  for (const content of [
+    JSON.stringify({ payload: { accountLimitV2: {} } }) + '\n',
+    JSON.stringify({ type: 'response_item', payload: { role: 'assistant' } }) + '\n',
+    '{"payload":',
+    JSON.stringify({ padding: 'x'.repeat(256 * 1024) }) + '\n',
+  ]) {
+    writeFileSync(newer, content);
+    utimesSync(newer, new Date(observed + 1000), new Date(observed + 1000));
+    expect(read(observed)).toEqual(codexGone);
+  }
+  rmSync(newer);
   const current = join(folder, 'rollout-current.jsonl');
   const changed = new Date(observed + 1000);
   appendFileSync(current, JSON.stringify({ type: 'event_msg', timestamp: changed.toISOString(),
     payload: { type: 'token_count', usage_limits: {} } }) + '\n');
-  utimesSync(current, changed, changed);
-  const codexGone = { issue: 'unavailable', unavailable: { reason: 'not-understood', command: 'codex' } };
+  utimesSync(current, new Date(observed), new Date(observed));
   expect(read(observed)).toEqual(codexGone);
   chmodSync(folder, 0o777);
   expect(read()).toEqual(codexGone);
