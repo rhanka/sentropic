@@ -1,5 +1,5 @@
 /** Workstation clients by configuration: the rows written at start, on PostgreSQL. */
-import { inArray, like, or } from 'drizzle-orm';
+import { eq, inArray, like, or } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { db, pool } from '../../../src/db/client';
@@ -32,10 +32,27 @@ describe('workstation clients at start', () => {
 
   it('writes the row at the first start and nothing at the second', async () => {
     await start(first);
-    expect(await row(first.clientId)).toMatchObject({ id: `config:${first.clientId}`, ...workstationClientValues(first),
-      clientMetadataDocumentUrl: null, ownerUserId: null, refreshMaxSessionAgeSeconds: null });
+    expect(await row(first.clientId)).toMatchObject({ id: `config:${first.clientId}`, ...workstationClientValues(first) });
     const before = await table();
     await start(first);
+    expect(await table()).toEqual(before);
+  });
+
+  it('restores a column changed by hand on a row it owns', async () => {
+    await start(first);
+    await db.update(oauthClients).set({ clientMetadataDocumentDigest: 'by-hand', refreshMaxSessionAgeSeconds: 28_800 })
+      .where(eq(oauthClients.clientId, first.clientId));
+    await start(first);
+    expect(await row(first.clientId)).toMatchObject(workstationClientValues(first));
+  });
+
+  it('leaves a row whose id does not name its client, and names the clash of an id it needs', async () => {
+    await db.insert(oauthClients).values({ id: `config:${first.clientId}`, ...workstationClientValues(second) });
+    const before = await table();
+    await startUnset();
+    await start();
+    expect(await table()).toEqual(before);
+    await expect(start(first)).rejects.toThrow(`row config:${first.clientId} is already registered`);
     expect(await table()).toEqual(before);
   });
 

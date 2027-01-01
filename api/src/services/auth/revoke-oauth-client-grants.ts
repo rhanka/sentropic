@@ -1,11 +1,11 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 
 import type { db } from '../../db/client';
-import { authorizationCodes, oauthConsents, oauthTokens, revokedTokens } from '../../db/schema';
+import { authorizationCodes, oauthConsents, oauthRefreshTokens, oauthTokens, revokedTokens } from '../../db/schema';
 
-/** Revoke everything a withdrawn client could still spend: token rows, codes, consents. */
+/** Revoke everything a withdrawn client could still spend: token rows, refresh tokens, codes, consents. */
 export const revokeOAuthClientGrants = async (
-  tx: Pick<typeof db, 'delete' | 'insert' | 'select'>,
+  tx: Pick<typeof db, 'delete' | 'insert' | 'select' | 'update'>,
   clientId: string,
 ): Promise<void> => {
   const tokenRows = await tx.select({
@@ -25,6 +25,8 @@ export const revokeOAuthClientGrants = async (
       userId: row.userId,
     }))).onConflictDoNothing();
   }
+  await tx.update(oauthRefreshTokens).set({ revokedAt: new Date(), revokedReason: 'client_withdrawn' })
+    .where(and(eq(oauthRefreshTokens.clientId, clientId), isNull(oauthRefreshTokens.revokedAt)));
   await tx.delete(oauthTokens).where(eq(oauthTokens.clientId, clientId));
   await tx.delete(authorizationCodes).where(eq(authorizationCodes.clientId, clientId));
   await tx.delete(oauthConsents).where(eq(oauthConsents.clientId, clientId));

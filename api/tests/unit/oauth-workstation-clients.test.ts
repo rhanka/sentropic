@@ -68,7 +68,8 @@ describe('a start without the variable', () => {
 describe('workstation client values', () => {
   const built = (source: NodeJS.ProcessEnv) => {
     const { createdAt: _created, id: _id, updatedAt: _updated, ...values } = buildOAuthClientRegistration(source);
-    return values;
+    return { ...values, clientMetadataCheckedAt: null, clientMetadataDocumentDigest: null,
+      clientMetadataDocumentUrl: null, ownerUserId: null, refreshMaxSessionAgeSeconds: null };
   };
 
   it('match the registration builder', () => {

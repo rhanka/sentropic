@@ -5,7 +5,9 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 
 import { createIdpApp } from '../../../../apps/auth-idp/idp-app';
 import { db } from '../../../src/db/client';
-import { oauthClients, oauthConsents, oauthTokens } from '../../../src/db/schema';
+import {
+  authorizationCodes, oauthClients, oauthConsents, oauthRefreshTokens, oauthTokens, revokedTokens,
+} from '../../../src/db/schema';
 import { startWorkstationClients } from '../../../src/services/auth/oauth-workstation-clients';
 import { PLATFORM_TENANT_ID } from '../../../src/services/workspace-service';
 import { cleanupAuthData, createTestUser } from '../../utils/auth-helper';
@@ -101,9 +103,22 @@ it('sends a person who is not signed in to the sign-in page', async () => {
 });
 
 it('revokes the grants of a removed entry', async () => {
-  expect((await exchange(41001, await codeFor(41001))).status).toBe(200);
+  const answer = await exchange(41001, await codeFor(41001));
+  expect(answer.status).toBe(200);
+  const { jti } = accessClaims((await answer.json() as { access_token: string }).access_token);
   const pending = await codeFor(41001);
+  // This client never receives a refresh token; the row stands for a client that did.
+  const expiresAt = new Date(Date.now() + 600_000);
+  await db.insert(oauthRefreshTokens).values({ id: 'flow-family', familyId: 'flow-family', tokenHash: 'flow-hash', userId,
+    clientId, scope: 'openid', issuer: base, audience: resource, resource, acr: 'urn:mfa', amr: ['pwd'],
+    authTime: new Date(), offlineGrantId: 'flow-grant', expiresAt, familyExpiresAt: expiresAt });
+  const stored = () => db.select().from(authorizationCodes).where(eq(authorizationCodes.clientId, clientId));
+  expect(await stored()).not.toEqual([]);
   await start();
+  expect(await stored()).toEqual([]);
+  expect(await db.select().from(revokedTokens).where(eq(revokedTokens.clientId, clientId))).toMatchObject([{ jti, userId }]);
+  expect(await db.select().from(oauthRefreshTokens).where(eq(oauthRefreshTokens.clientId, clientId)))
+    .toMatchObject([{ revokedAt: expect.any(Date), revokedReason: 'client_withdrawn' }]);
   for (const table of [oauthTokens, oauthConsents]) {
     expect(await db.select().from(table).where(eq(table.clientId, clientId))).toEqual([]);
   }

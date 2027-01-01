@@ -1,4 +1,4 @@
-import { eq, like, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { db } from '../../db/client';
@@ -6,7 +6,7 @@ import { oauthClients } from '../../db/schema';
 import { revokeOAuthClientGrants } from './revoke-oauth-client-grants';
 
 export const OAUTH_WORKSTATION_CLIENTS_ENV = 'OAUTH_WORKSTATION_CLIENTS_JSON';
-/** Row id prefix of the clients owned by the configuration. Rows with any other id are never written. */
+/** The configuration owns a row only if its id is exactly this prefix followed by its client id. */
 export const CONFIGURED_CLIENT_ID_PREFIX = 'config:';
 
 const isResource = (value: string): boolean => {
@@ -52,18 +52,24 @@ export const parseWorkstationClients = (text: string | undefined): WorkstationCl
 /**
  * Values of an `oauth_clients` row, as `buildOAuthClientRegistration` gives them (a unit test compares both).
  * That builder lives in a script that registers a client when it is the process entry point, and a bundled
- * service is its own entry point, so the service cannot import it.
+ * service is its own entry point, so the service cannot import it. The columns that the builder leaves to
+ * other writers are null here, so that every start restores the whole row.
  */
 const registration = (clientId: string, redirectUri: string, scope: string, resources: string[]) => ({
   allowedScopes: [scope],
   allowedUserIds: [] as string[],
   clientId,
+  clientMetadataCheckedAt: null,
+  clientMetadataDocumentDigest: null,
+  clientMetadataDocumentUrl: null,
   clientSecretHash: null,
   dpopBoundAccessTokens: false,
   grantTypes: ['authorization_code'],
   magicLinkSignIn: false,
   name: 'Remote workstation',
+  ownerUserId: null,
   redirectUris: [redirectUri],
+  refreshMaxSessionAgeSeconds: null,
   requirePkce: true,
   requireTenant: false,
   requiredAcr: null,
@@ -88,7 +94,7 @@ export const disabledWorkstationClientValues = (row: Pick<Row, 'clientId' | 'red
 const differs = (row: Row, values: Registration): boolean =>
   (Object.keys(values) as (keyof Registration)[]).some((key) => JSON.stringify(row[key]) !== JSON.stringify(values[key]));
 
-const ownedRow = like(oauthClients.id, `${CONFIGURED_CLIENT_ID_PREFIX}%`);
+const ownedRow = sql`${oauthClients.id} = ${CONFIGURED_CLIENT_ID_PREFIX}::text || ${oauthClients.clientId}`;
 
 /**
  * Write the configured workstation clients as ordinary `oauth_clients` rows, in one transaction. Concurrent
@@ -105,11 +111,11 @@ export const syncWorkstationClients = async (clients: readonly WorkstationClient
       // A row that exists, or that another writer commits meanwhile, is read below and never overwritten here.
       const [stored] = await tx.select().from(oauthClients).where(eq(oauthClients.clientId, client.clientId)).limit(1);
       const created = stored ? [] : await tx.insert(oauthClients).values({ id, ...values })
-        .onConflictDoNothing({ target: oauthClients.clientId }).returning({ id: oauthClients.id });
+        .onConflictDoNothing().returning({ id: oauthClients.id });
       if (stored?.id === id) {
         if (differs(stored, values)) await update(stored, values);
       } else if (created.length === 0) {
-        throw new Error(`${OAUTH_WORKSTATION_CLIENTS_ENV}: client ${client.clientId} is already registered outside this configuration.`);
+        throw new Error(`${OAUTH_WORKSTATION_CLIENTS_ENV}: client ${client.clientId} or row ${id} is already registered outside this configuration.`);
       }
     }
     const configured = new Set(clients.map((client) => client.clientId));
