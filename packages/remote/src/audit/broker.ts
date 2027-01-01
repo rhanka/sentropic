@@ -1,6 +1,7 @@
 import type { AuditSinkPort } from '../ports/remote.ts';
 
 export type BrokerEvent =
+  | 'phone-intent' | 'phone-outcome'
   | 'upgrade-refused' | 'browser-connected' | 'trunk-connected' | 'link-disconnected' | 'link-quiet'
   | 'control-granted' | 'control-refused' | 'control-taken-over' | 'taken-back' | 'lost-link' | 'idle-released'
   | 'released' | 'uncertain' | 'protocol-error' | 'catalogue-omitted' | 'draining' | 'audit-unavailable'

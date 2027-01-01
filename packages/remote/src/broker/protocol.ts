@@ -1,3 +1,4 @@
+import type { PhoneReply, PhoneRequest } from '#cluster-mesh/trunk';
 import type { SxEvent, SxInput, SxPermission, SxWatch } from '#cluster-mesh/trunk';
 import type { SessionFileRequest, SessionFileResponse, SessionOptionsQuery, SessionOptionsState } from '#cluster-mesh/trunk';
 import type { CatalogueRecord } from '../catalogue/read-model.ts';
@@ -250,6 +251,7 @@ export function readLastStop(value: unknown): LastStop | undefined {
  */
 export type ConnLatch = 'killed' | 'quarantined' | 'recovery-required';
 export interface ConnState {
+  phone?: string;
   t: 'conn.state';
   /** Connection level, like `hello` and `kill`: the envelope always carries `ch`. */
   ch: 0;
@@ -443,7 +445,9 @@ export type BrowserMessage =
 export type BrowserFrame = BrowserMessage & { v: 1; s: number };
 /** Untrusted channel-zero extension. Only readSummary selects fields for a page. */
 export type SummaryNotice = { t: 'x-sx-summary'; ch: 0 } & Record<string, unknown>;
+export type PhoneResult = { t: 'x-phone-result'; ch: 0; q: string; body: PhoneReply };
 export type TrunkRecord =
+  | PhoneResult
   | SxEvent
   | SessionOptionsState
   | SessionFileResponse
@@ -463,6 +467,7 @@ export type TrunkRecord =
 export type ChatCommand = Omit<SxInput, 's' | 'v'> | Omit<SxPermission, 's' | 'v'>;
 type Unsequenced<T> = T extends unknown ? Omit<T, 'v' | 's'> : never;
 export type TrunkFrame =
+  | { t: 'x-phone'; ch: 0; q: string; body: PhoneRequest }
   | ChatCommand
   | Unsequenced<SessionOptionsQuery | SessionFileRequest>
   | Omit<SxWatch, 's' | 'v'>

@@ -39,7 +39,7 @@
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Verify branch, worktree and scope.
 - [ ] **Lot 1 — Exchange and HTTP**
-  - [ ] Relay requests and validate replies against the live link.
+  - [x] Relay requests and validate replies against the live link.
   - [x] Share bounded HTTP reader and origin gate with chat.
   - [ ] Mount the phone endpoint and cover it in `packages/remote/tests/phone.test.ts`.
 - [ ] **Lot 2 — Browser**
