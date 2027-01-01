@@ -12,6 +12,15 @@ export function strings(input: Record<string, unknown>, required: string[], opti
   return input as Record<string, string>;
 }
 
+/** An option refused by name. The name is a fixed key of the module, never a value. */
+export class OptionError extends Error {
+  readonly option: string;
+  constructor(option: string) {
+    super('invalid options.' + option);
+    this.option = option;
+  }
+}
+
 export class BindingError extends Error {
   constructor(file: string) { super('invalid binding file ' + file); }
 }

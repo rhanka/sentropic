@@ -386,6 +386,25 @@ test('rejects bad input before writing and reports just the field', t => {
   }
 });
 
+test('passes the workstation client of the values to Remote and omits it otherwise', t => {
+  const { out, render } = fixture(t);
+  const options = extra => {
+    const result = render({ ...values, ...extra });
+    assert.equal(result.status, 0, result.stderr);
+    const docs = readFileSync(join(out, 'rollout.yaml'), 'utf8').split('\n---\n').map(s => JSON.parse(s));
+    rmSync(out, { recursive: true });
+    const config = docs.find(d => d.kind === 'ConfigMap' && Object.hasOwn(d.data, 'config.json')).data['config.json'];
+    return parseConfig(config).modules[0].options;
+  };
+  assert.equal(options({ REMOTE_WORKSTATION_CLIENT_ID: 'remote-workstation' }).REMOTE_WORKSTATION_CLIENT_ID, 'remote-workstation');
+  assert.equal(Object.hasOwn(options({}), 'REMOTE_WORKSTATION_CLIENT_ID'), false);
+  for (const bad of ['', 'remote', 'two words', 'x'.repeat(257)]) {
+    const result = render({ ...values, REMOTE_WORKSTATION_CLIENT_ID: bad });
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, 'REMOTE_WORKSTATION_CLIENT_ID\n');
+  }
+});
+
 test('accepts example values only in a rehearsal', t => {
   const { render } = fixture(t);
   const staged = { ...values, REMOTE_PINNED_NODE_ID: 'staged-node' };
