@@ -84,7 +84,7 @@ async function submitBlockComment(page: Page, text: string) {
   await composer.getByRole('textbox').fill(text);
   await composer.getByRole('button', { name: 'Post', exact: true }).click();
 }
-function readKeptTexts(expected?: number): Promise<number | boolean> {
+function readKeptTexts(expected: number | void): Promise<number | boolean> {
   return new Promise((resolve, reject) => {
     const measured = (count: number) => expected === undefined ? count : expected === count;
     const req = indexedDB.open('kept', 1);
