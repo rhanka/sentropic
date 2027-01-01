@@ -1,7 +1,11 @@
+import { serve } from '@hono/node-server';
 import { readFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { enrollmentFailure } from '../../src/workstation/cluster-enroll/messages.js';
 import { runWorkstationCli } from '../../src/workstation/cli.js';
+import { openEnrolmentCeremony } from '../../src/workstation/enrolment-client/ceremony.js';
 import { resolveEnrolmentRecordPath } from '../../src/workstation/enrolment-client/enrolment-record.js';
 import { armRemote } from '../../src/workstation/local/remote-setting.js';
 import { localServicePaths } from '../../src/workstation/local/paths.js';
@@ -75,5 +79,67 @@ describe('armed automatic start refuses enrollment', () => {
     expect(refused.result).toBe(1);
     expect(refused.errors.join(' ')).toContain('h2a remote down');
     expect(readFileSync(refused.recordPath, 'utf8')).toBe(original);
+  });
+});
+
+describe('ceremony open over a real Node server', () => {
+  it('opens a ceremony and reports typed refusals in English and French', async () => {
+    const site = await enrollmentSite();
+    const server = serve({ fetch: site.firstSite.app.fetch, hostname: '127.0.0.1', port: 0 });
+    try {
+      const address = await new Promise<AddressInfo>((resolve, reject) => {
+        if (server.listening) {
+          resolve(server.address() as AddressInfo);
+          return;
+        }
+        server.once('listening', () => resolve(server.address() as AddressInfo));
+        server.once('error', reject);
+      });
+      const base = `http://127.0.0.1:${address.port}`;
+      const fetchImpl: typeof fetch = (input, init) => {
+        const url = new URL(String(input));
+        return url.origin === site.origin
+          ? fetch(`${base}${url.pathname}${url.search}`, init)
+          : site.network(input, init);
+      };
+      const open = (accessToken: string) => openEnrolmentCeremony({
+        stateRootDir: site.dir,
+        profile: site.profile,
+        userId: 'user-1',
+        accessToken,
+        deviceName: 'test-workstation',
+        clientMeta: { clientVersion: '0.62.0', platform: process.platform, arch: process.arch },
+        fetchImpl,
+      });
+
+      const opened = await open(site.accessToken);
+      expect(opened.open.ceremonyRef).toBeTruthy();
+
+      site.setIssuerAvailable(false);
+      const unavailable = await open(site.accessToken).catch(error => error);
+      expect(unavailable).toBeInstanceOf(Error);
+      expect(enrollmentFailure(unavailable, false)).toBe(
+        'The site could not verify your sign-in because its sign-in service is unavailable. Try again in a few minutes.',
+      );
+      expect(enrollmentFailure(unavailable, true)).toBe(
+        'Le site n’a pas pu vérifier votre connexion, car son service de connexion est indisponible. Réessayez dans quelques minutes.',
+      );
+
+      site.setIssuerAvailable(true);
+      const badToken = site.accessToken.slice(0, site.accessToken.lastIndexOf('.') + 1) + Buffer.alloc(64).toString('base64url');
+      const refused = await open(badToken).catch(error => error);
+      expect(refused).toBeInstanceOf(Error);
+      expect(enrollmentFailure(refused, false)).toBe(
+        'The site refused this workstation sign-in. Sign in again with the account that owns the site.',
+      );
+      expect(enrollmentFailure(refused, true)).toBe(
+        'Le site a refusé la connexion de ce poste de travail. Reconnectez-vous avec le compte propriétaire du site.',
+      );
+    } finally {
+      if ('closeAllConnections' in server && typeof server.closeAllConnections === 'function') {
+        server.closeAllConnections();
+      }
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });

@@ -77,7 +77,7 @@ it('enrolls against the Remote routes and starts from the isolated record', asyn
   expect(exchanges()).toBe(1);
   setIssuerAvailable(false);
   expect(await run()).toBe(1);
-  expect(errors).toEqual(['The enrollment request received HTTP 503.']);
+  expect(errors).toEqual(['The site could not verify your sign-in because its sign-in service is unavailable. Try again in a few minutes.']);
   expect(exchanges()).toBe(1);
   setIssuerAvailable(true);
   expect(await run(), errors.join('\n')).toBe(0);

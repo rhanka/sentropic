@@ -48,6 +48,41 @@ export interface RunCeremonyResult {
   readonly code: string;
 }
 
+const MAX_ERROR_BODY_BYTES = 4096;
+const ENROLMENT_HTTP_ERROR_CODES = new Set(['issuer-unavailable', 'workstation-sign-in-refused']);
+
+async function readErrorCode(res: Response): Promise<string | undefined> {
+  const declared = Number(res.headers.get('content-length') ?? '0');
+  if (Number.isFinite(declared) && declared > MAX_ERROR_BODY_BYTES) return undefined;
+  const reader = res.body?.getReader();
+  if (!reader) return undefined;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_ERROR_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return undefined;
+  }
+  try {
+    const body: unknown = JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
+    const code = body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>).code
+      : undefined;
+    return typeof code === 'string' && ENROLMENT_HTTP_ERROR_CODES.has(code) ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function postJson(
   url: string,
   body: unknown,
@@ -64,7 +99,8 @@ async function postJson(
     body: JSON.stringify(body),
   });
   if (!res.ok) {
-    throw new Error(`enrolment-http-${res.status}`);
+    const code = await readErrorCode(res);
+    throw new Error(code ? `enrolment-http-${res.status}:${code}` : `enrolment-http-${res.status}`);
   }
   return res.json();
 }

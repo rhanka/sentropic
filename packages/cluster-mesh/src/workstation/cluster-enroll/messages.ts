@@ -42,6 +42,14 @@ const messages: Record<string, readonly [string, string]> = {
   'remote-home-required': ['Enrollment requires an absolute home or state directory.',
     'L’inscription exige un dossier personnel ou d’état absolu.'],
   'remote-file-unsafe': ['An existing enrollment file is unsafe.', 'Un fichier d’inscription existant n’est pas sûr.'],
+  'enrolment-http-503:issuer-unavailable': [
+    'The site could not verify your sign-in because its sign-in service is unavailable. Try again in a few minutes.',
+    'Le site n’a pas pu vérifier votre connexion, car son service de connexion est indisponible. Réessayez dans quelques minutes.',
+  ],
+  'enrolment-http-401:workstation-sign-in-refused': [
+    'The site refused this workstation sign-in. Sign in again with the account that owns the site.',
+    'Le site a refusé la connexion de ce poste de travail. Reconnectez-vous avec le compte propriétaire du site.',
+  ],
   'expired': ['The site profile expired.', 'Le profil du site a expiré.'],
   'untrusted': ['The site profile did not match its trust requirements.', 'Le profil du site ne satisfait pas aux exigences de confiance.'],
 };
@@ -49,6 +57,8 @@ const messages: Record<string, readonly [string, string]> = {
 export function enrollmentFailure(error: unknown, fr: boolean): string {
   const pick = (en: string, french: string) => fr ? french : en;
   const message = error instanceof Error ? error.message : '';
+  const knownHttp = message.startsWith('enrolment-http-') && Object.hasOwn(messages, message) ? messages[message] : undefined;
+  if (knownHttp) return pick(...knownHttp);
   const http = /(?:^enrolment-http-|\bHTTP )([1-5][0-9]{2})\b/.exec(message);
   if (http) return pick(`The enrollment request received HTTP ${http[1]}.`, `La demande d’inscription a reçu une réponse HTTP ${http[1]}.`);
   if (error instanceof LockTimeoutError) {

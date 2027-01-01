@@ -106,7 +106,10 @@ export async function runClusterEnroll(argv: readonly string[], deps: LocalCliDe
       });
       try { await run(session); }
       catch (error) {
-        if (!session.cached || !(error instanceof Error) || error.message !== 'enrolment-http-401') throw error;
+        if (!session.cached || !(error instanceof Error) ||
+            (error.message !== 'enrolment-http-401' && error.message !== 'enrolment-http-401:workstation-sign-in-refused')) {
+          throw error;
+        }
         await run(await login(true));
       }
     });
