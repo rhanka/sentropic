@@ -52,7 +52,7 @@
   - [x] Add the authorization, sharing and withdrawal screens of the phone panel.
   - [x] Wire catalogue authorization, sharing and withdrawals.
   - [x] Remove the restart recipe from the empty page.
-  - [ ] Align the workstation absence and language tests.
+  - [x] Align the workstation absence and language tests.
   - [ ] Align the shell and browser tests with the empty page.
   - [ ] Cover every refusal of the panel in both languages.
   - [ ] Add the 390 px site fixture with a virtual authenticator.
