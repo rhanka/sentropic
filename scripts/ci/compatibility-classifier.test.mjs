@@ -323,7 +323,7 @@ test('should recognize non-src support files only for known packages', () => {
     'packages/remote/Makefile',
     'packages/remote/deploy/sql/enrollment.sql',
     'packages/remote/equivalence.json',
-    'packages/remote/scripts/export-client-profile.mjs',
+    'packages/remote/scripts/verify-packed-consumer.mjs',
   ]) {
     assert.equal(classifyFileArea(file), 'package-support', file);
     assert.equal(isPackageSupportFile(file, 'remote'), true, file);
@@ -367,7 +367,7 @@ test('should classify a private zero-edge owned package without a semver bump as
       'packages/remote/Makefile',
       'packages/remote/deploy/sql/enrollment.sql',
       'packages/remote/equivalence.json',
-      'packages/remote/scripts/export-client-profile.mjs',
+      'packages/remote/scripts/verify-packed-consumer.mjs',
       'packages/remote/src/main.ts',
       'packages/remote/tests/activation.test.ts',
     ],
