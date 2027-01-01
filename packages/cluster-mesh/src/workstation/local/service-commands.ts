@@ -42,7 +42,7 @@ export const USAGE_TEXT = `Usage: cluster-mesh <command>
   pages follow --site <origin> --page <artifactId> --as <instance> [--once] [--root <folder>]`;
 
 /** SIGHUP too: a closed terminal must end the service cleanly, and never its sessions. */
-export function stopOnSignal(): AbortSignal {
+function stopOnSignal(): AbortSignal {
   const controller = new AbortController();
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => controller.abort());
   return controller.signal;
