@@ -62,7 +62,7 @@ async function startStack(t: TestContext, dbName: string) {
   const countText = async (text: string) => Number((await db.query(
     `SELECT count(*)::int AS n FROM cluster_mesh.payloads WHERE convert_from(bytes, 'UTF8') LIKE $1 AND convert_from(bytes, 'UTF8') LIKE $2`,
     ['%"kind":"comment-revision"%', `%${text}%`])).rows[0].n);
-  return { port: address.port, call, commenter, artifactId, countText };
+  return { port: address.port, call, sign, commenter, artifactId, countText };
 }
 async function enableStandalone(page: Page) {
   await page.context().addInitScript(() => {
@@ -139,4 +139,47 @@ test('recorded comment whose answer is cut survives close and reopen as one comm
     await reopened.waitForFunction(() => !document.body.textContent?.includes('Waiting. It will be sent'));
     assert.equal(await keptTextsCount(reopened), 0);
     assert.equal(await countText('Two windows once'), 1);
+  });
+
+test('sign-out while cut empties the store and closes the session at next start; a browser tab keeps nothing',
+  { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
+    const { port, call, sign, commenter, artifactId } = await startStack(t, 'pages_kept_comments_2');
+    const page = await openPagesBrowser(t, port, commenter);
+    await enableStandalone(page);
+    await page.route(`**/api/comments/${artifactId}/**`, (route) =>
+      route.request().method() === 'POST' ? route.abort('failed') : route.continue());
+    await page.route('**/auth/logout', (route) => route.abort('failed'));
+    await page.goto(`${site}/p/${artifactId}`);
+    await submitBlockComment(page, 'Waiting before sign-out');
+    await page.getByText('Waiting. It will be sent when the app is open and online.').waitFor({ timeout: 15_000 });
+    assert.equal(await keptTextsCount(page), 1);
+
+    await page.getByRole('button', { name: /Account for/ }).click();
+    await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
+    await page.getByText('Your unsent text will be erased.').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await page.getByText('Copies erased. Sign-out will finish when the app is online.').waitFor({ timeout: 10_000 });
+    assert.equal(await keptTextsCount(page), 0);
+    assert.ok(await page.evaluate(() => localStorage.getItem('sentropic:pending-signout') !== null));
+    assert.equal((await call('/auth/me', { headers: { Cookie: commenter } })).status, 200);
+
+    // Next start online finishes sign-out on the server and clears the mark.
+    const context = page.context();
+    await page.close();
+    const resumed = await context.newPage();
+    await resumed.goto(`${site}/`);
+    await resumed.getByRole('link', { name: 'Sign in' }).waitFor({ timeout: 20_000 });
+    assert.equal(await resumed.evaluate(() => localStorage.getItem('sentropic:pending-signout')), null);
+    assert.equal((await call('/auth/me', { headers: { Cookie: commenter } })).status, 401);
+
+    // A regular browser tab (not installed) keeps nothing in IndexedDB and shows no waiting notice.
+    const tabSession = await sign('commenter');
+    const tab = await openPagesBrowser(t, port, tabSession);
+    await tab.route(`**/api/comments/${artifactId}/**`, (route) =>
+      route.request().method() === 'POST' ? route.abort('failed') : route.continue());
+    await tab.goto(`${site}/p/${artifactId}`);
+    await submitBlockComment(tab, 'Tab only comment');
+    await tab.getByText('The comment could not be posted.').waitFor({ timeout: 15_000 });
+    assert.equal(await tab.getByText('Waiting. It will be sent').count(), 0);
+    assert.equal(await tab.evaluate(async () => (await indexedDB.databases()).some((info) => info.name === 'kept')), false);
   });

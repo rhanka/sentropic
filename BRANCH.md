@@ -78,10 +78,10 @@ Keep submitted Pages comments on the installed device until the server confirms 
   - [x] Create `packages/pages/shell/svelte/src/outbox.ts` storing exact request bodies and release header, handling all response statuses, 409 check, 7-day/30-day/50-comment limits, and retry triggers.
   - [x] Add `packages/pages/tests/comment-outbox.test.ts`.
 
-- [ ] **Lot 4 — Shell UI integration and browser tests**
-  - [ ] Wire outbox submit, 401 handling, and person change handling in `packages/pages/shell/svelte/src/Reader.svelte`.
-  - [ ] Wire outbox lifecycle, waiting/refused alerts, copy/delete actions, and offline sign-out flow with confirmation in `packages/pages/shell/svelte/src/App.svelte` and `packages/pages/shell/svelte/src/style.css`.
-  - [ ] Add `packages/pages/tests/kept-comments-browser.test.ts`.
+- [x] **Lot 4 — Shell UI integration and browser tests**
+  - [x] Wire outbox submit, 401 handling, and person change handling in `packages/pages/shell/svelte/src/Reader.svelte`.
+  - [x] Wire outbox lifecycle, waiting/refused alerts, copy/delete actions, and offline sign-out flow with confirmation in `packages/pages/shell/svelte/src/App.svelte` and `packages/pages/shell/svelte/src/style.css`.
+  - [x] Add `packages/pages/tests/kept-comments-browser.test.ts`.
 
 - [ ] **Lot 5 — Final validation**
   - [ ] Verify scope via `harness check scope`.
