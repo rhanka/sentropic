@@ -111,4 +111,119 @@ export class BashChanges {
     const all = (await this.#differences(fs, files, mount)).map(({ rel }) => maskText(quoted(rel)));
     return all.length > MAX_CHANGES ? [...all.slice(0, MAX_CHANGES), `and ${all.length - MAX_CHANGES} more`] : all;
   }
+
+  /** Checks every step. One that cannot be accepted refuses all of them. */
+  async plan(fs: IFileSystem, files: ReadonlySet<string>, mount: string, protect: (rel: string) => void): Promise<Plan | null> {
+    if (this.#refused && this.#touched.size > 0) throw new Refusal(`a change was refused during the script: ${this.#refused}`);
+    const found = await this.#differences(fs, files, mount), gone = new Set(found.filter(({ now }) => now === 'absent').map(({ rel }) => rel));
+    const steps: Step[] = [], carried = new Set<string>();
+    for (const { rel, origin, now, bytes, mode } of found) {
+      if (origin.kind === 'other' || (now !== 'absent' && origin.id !== null && origin.kind !== now)) throw new Refusal(`${quoted(rel)} would change its type`);
+      const asked = this.#modes.get(rel);
+      if (asked !== undefined && (origin.id !== null ? now !== 'absent' && asked !== origin.mode : now === 'folder' ? (asked & 0o7755) !== 0o755 : (asked & ~0o666) !== 0)) {
+        throw new Refusal(`bash cannot save the mode of ${quoted(rel)}`);
+      }
+      if (now === 'folder') { if (origin.id === null) steps.push({ kind: 'new folder', rel }); continue; }
+      if (now === 'absent') continue;
+      if (origin.id !== null && sha256(bytes!) === origin.sha) continue; // only the mode was set again
+      const from = this.#moved.get(rel);
+      if (origin.id === null && from !== undefined && gone.has(from) && !carried.has(from)
+        && (asked === undefined || asked === this.#origins.get(from)!.mode)) { carried.add(from); steps.push({ kind: 'move', rel, from }); }
+      else if (bytes!.length > MAX_TEXT_BYTES) throw new Refusal(`${quoted(rel)} is larger than ${MAX_TEXT_BYTES / 1024} KiB`);
+      else steps.push({ kind: origin.id === null ? 'create' : 'replace', rel, after: decode(bytes!, quoted(rel)), mode: mode & 0o666 });
+    }
+    for (const { rel, origin } of found) if (gone.has(rel) && !carried.has(rel)) steps.push({ kind: origin.kind === 'folder' ? 'remove folder' : 'delete', rel });
+    if (steps.length === 0) return null;
+    // `rm -r` counts its files; the folders that it empties have a limit of their own.
+    const emptied = steps.filter(({ kind }) => kind === 'remove folder').length;
+    for (const [count, what] of [[steps.length - emptied, 'changes'], [emptied, 'folder removals']] as const) {
+      if (count > MAX_CHANGES) throw new Refusal(`the script makes ${count} ${what}: one call makes at most ${MAX_CHANGES}`);
+    }
+    const ready = steps.map((step) => this.#withText(step));
+    ready.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || (a.kind === 'remove folder' ? b.rel.localeCompare(a.rel) : 0));
+    this.#verifyAll(ready, protect);
+    const used = { lines: 0, bytes: 0 };
+    const shown = ready.map((step) => {
+      if (step.before === undefined && step.after === undefined) return name(step);
+      const { detail, diff } = show(step.rel, step.before ?? '', step.after ?? '', used);
+      return `${name(step)}  (${detail}, ${byteLength(step.before ?? '')} -> ${byteLength(step.after ?? '')} bytes)\n${diff}`;
+    });
+    return Object.freeze({ steps: Object.freeze(ready), target: ready.map(name).join('\n  '), detail: `${ready.length} changes, ${used.lines} lines`, diff: shown.join('\n') });
+  }
+
+  /** Adds the text that the step replaces, and refuses what the owner could not judge. */
+  #withText(step: Step): Step {
+    const source = step.kind === 'move' ? step.from! : step.rel, origin = this.#origins.get(source)!;
+    let before: string | undefined;
+    if (origin.kind === 'file') {
+      const known = this.ledger.get(source);
+      if (known !== undefined && known !== origin.sha) throw new Refusal(`${quoted(source)} changed since it was read: read it again`);
+      if (step.kind !== 'move' && known === undefined && !origin.read) throw new Refusal(`read ${quoted(source)} before you replace or delete it`);
+      before = decode(readInside({ ...this.folder, single: true }, source, MAX_TEXT_BYTES).bytes, quoted(source));
+    }
+    for (const text of [before, step.after, step.rel, step.from]) {
+      if (text === undefined) continue;
+      if (text.split('\n').length > MAX_TEXT_LINES) throw new Refusal(`${quoted(step.rel)} has more than ${MAX_TEXT_LINES} lines`);
+      if (maskText(text) !== text || step.after?.includes(SECRET_MASK)) throw new Refusal(`a change holds a known secret form or ${SECRET_MASK}: bash does not save it`);
+    }
+    return Object.freeze(step.kind === 'move' || before === undefined ? step : { ...step, before });
+  }
+
+  #verify(dir: number, rel: string): void {
+    const origin = this.#origins.get(rel)!, [parent, last] = splitPath(rel), changed = new Refusal(`${quoted(rel)} changed since bash used it: read it again`);
+    if (originOf(statOf(at(dir, '.'))).id !== this.#origins.get(parent)!.id || originOf(statOf(at(dir, last))).id !== origin.id) throw changed;
+    if (origin.kind === 'file' && sha256(readAt(dir, last, quoted(rel), undefined, true).bytes) !== origin.sha) throw changed;
+  }
+  #verifyAll(steps: readonly Step[], protect: (rel: string) => void): void {
+    const leaving = new Set(steps.flatMap(({ kind, rel, from }) => (kind === 'move' ? [from!] : kind === 'delete' || kind === 'remove folder' ? [rel] : [])));
+    for (const { kind, rel, from } of steps) {
+      for (const path of from === undefined ? [rel] : [from, rel]) {
+        protect(path);
+        const parent = splitPath(path)[0];
+        // A missing parent is a step of its own, checked from the first folder that exists.
+        if (this.#origins.get(parent)!.id !== null) withDirectory(this.folder, parent, false, (dir) => this.#verify(dir, path));
+      }
+      if (kind !== 'remove folder') continue;
+      const kept = withDirectory(this.folder, rel, false, (dir) => readdirSync(at(dir, '.'))).some((entry) => !leaving.has(join(rel, entry)));
+      if (kept) throw new Refusal(`${quoted(rel)} holds an entry that bash cannot remove`);
+    }
+  }
+
+  /** Under the lock. Each step is atomic; the first failure stops the others and nothing is rolled back. */
+  async apply({ steps }: Plan, protect: (rel: string) => void, gate: () => void): Promise<Applied> {
+    gate();
+    this.#verifyAll(steps, protect);
+    const done: string[] = [];
+    for (const [i, step] of steps.entries()) {
+      try {
+        await new Promise((next) => { setImmediate(next); }); // lets a stop arrive
+        this.#one(step, gate);
+      } catch (error) { return { done, failed: `${name(step)}: ${explain(error)}`, left: steps.slice(i + 1).map(name) }; }
+      for (const rel of [step.rel, step.from]) if (rel !== undefined) this.ledger.delete(rel);
+      done.push(name(step));
+    }
+    return { done, left: [] };
+  }
+
+  #one({ kind, rel, from, before, after, mode }: Step, gate: () => void): void {
+    const [parent, last] = splitPath(rel), ready = (dir: number, path = rel): void => { this.#verify(dir, path); gate(); };
+    if (after !== undefined) {
+      write(this.folder, { rel, before: before === undefined ? null : sha256(before), after }, { mode, last: ready });
+      return;
+    }
+    withDirectory(this.folder, parent, false, (dir) => {
+      if (kind === 'move') {
+        const [source, old] = splitPath(from!);
+        withDirectory(this.folder, source, false, (other) => { this.#verify(other, from!); ready(dir); renameSync(at(other, old), at(dir, last)); });
+        return;
+      }
+      ready(dir);
+      if (kind === 'delete') unlinkSync(at(dir, last));
+      else if (kind === 'remove folder') rmdirSync(at(dir, last));
+      else {
+        mkdirSync(at(dir, last));
+        this.#origins.set(rel, originOf(statOf(at(dir, last))));
+      }
+    });
+  }
 }
