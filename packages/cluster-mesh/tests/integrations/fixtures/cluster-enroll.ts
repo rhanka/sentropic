@@ -23,7 +23,7 @@ export async function enrollmentSite() {
   const profile = {
     version: 1, profile: 'enterprise', clusterId: 'test-site', meshId: binding.meshId, tenantId: 'sentropic',
     publicOrigin: origin, issuer, trunkUrl: binding.endpoint, subjectClaim: 'sub', oauthClientId: 'workstation-client',
-    audience: origin, scopes: ['openid'], revision: 0, expiresAt: new Date(now + 86_400_000).toISOString(),
+    audience: origin + '/enrolment/v1', scopes: ['openid'], revision: 0, expiresAt: new Date(now + 86_400_000).toISOString(),
   };
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-key', alg: 'EdDSA' };
@@ -35,7 +35,7 @@ export async function enrollmentSite() {
     });
     return encoded + '.' + sign(null, Buffer.from(encoded), privateKey).toString('base64url');
   };
-  const accessToken = tokenFor(origin);
+  const accessToken = tokenFor(profile.audience);
   const mount = (at: string, site: typeof fixture, doc: typeof profile) => {
     const app = new Hono();
     const accepted = vi.fn();
@@ -51,7 +51,9 @@ export async function enrollmentSite() {
     } as never, {
       consumeStepUpProof: ({ targetId, purpose }: { targetId: string; purpose: string }) =>
         live?.targetId === targetId && live.purpose === purpose ? { ok: true, jti: live.jti } : { ok: false },
-    } as never, { bytes: JSON.stringify(doc), clusterId: doc.clusterId, sha256: '', command: '' });
+    } as never, {
+      issuer: doc.issuer, clientId: doc.oauthClientId, audience: doc.audience, profile: () => JSON.stringify(doc),
+    });
     return { app, async approve(ceremonyRef: string, code: string) {
       live = { ...makeProof(site, { targetId: ceremonyRef }), tokenIssuedAt: site.clock.nowSec() };
       const response = await app.request(at + '/api/v1/enrollment/approve', {
@@ -71,7 +73,7 @@ export async function enrollmentSite() {
   };
   const firstSite = mount(origin, fixture, profile);
   const secondSite = mount(secondOrigin, second, {
-    ...profile, clusterId: 'another-site', publicOrigin: secondOrigin, audience: secondOrigin,
+    ...profile, clusterId: 'another-site', publicOrigin: secondOrigin, audience: secondOrigin + '/enrolment/v1',
     meshId: secondBinding.meshId, trunkUrl: secondBinding.endpoint,
   });
   const envFor = (name: string) => ({
@@ -85,6 +87,9 @@ export async function enrollmentSite() {
   const nativeFetch = globalThis.fetch;
   let exchanges = 0;
   let issuerAvailable = true;
+  const authorizeRequests: URL[] = [];
+  let authorize = (_url: URL): Response | Promise<Response> =>
+    new Response(null, { status: 302, headers: { location: issuer + '/auth/login?continue=sealed' } });
   const network = async (input: URL | RequestInfo, init?: RequestInit) => {
     const url = new URL(String(input));
     if (url.href === issuer + '/.well-known/jwks.json') {
@@ -95,6 +100,11 @@ export async function enrollmentSite() {
         issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/token',
         code_challenge_methods_supported: ['S256'],
       });
+    }
+    if (url.origin + url.pathname === issuer + '/authorize') {
+      expect(init?.redirect).toBe('manual');
+      authorizeRequests.push(url);
+      return authorize(url);
     }
     if (url.href === issuer + '/token') {
       exchanges += 1;
@@ -117,5 +127,6 @@ export async function enrollmentSite() {
   });
   return { origin, secondOrigin, firstSite, secondSite, issuer, profile, accessToken, env, other, dir, otherDir, network,
     exchanges: () => exchanges, setIssuerAvailable(value: boolean) { issuerAvailable = value; },
+    authorizeRequests, answerAuthorize(answer: typeof authorize) { authorize = answer; },
     advanceClockMs(ms: number) { fixture.clock.advanceMs(ms); second.clock.advanceMs(ms); } };
 }
