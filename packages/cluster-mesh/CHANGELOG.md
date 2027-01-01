@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.62.0
+
+- `cluster-mesh cluster enroll` links this workstation to a Remote site: sign-in in a browser or on a phone, a code, then the approval with a passkey. Without an option it uses the production site; `--site <https origin>` names another one.
+- The command refuses to replace the link to another site without `--replace` and a typed agreement. Running it again renews the link. A refused or unfinished enrolment keeps the present one.
+- `h2a remote up`, the automatic start and `cluster-mesh remote run` read this link. `h2a remote down` comes before a new enrolment.
+- A site that publishes a workstation profile asks for the sign-in of the workstation. Update the site before the workstation.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.62.
+
 ## 0.61.1
 
 - `stp` checks the packages it needs at the start of a command, and names all the missing or too old ones in one message, with the command that installs them.
