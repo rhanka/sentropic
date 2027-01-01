@@ -10,8 +10,10 @@ import {
   REMOTE_PENDING_SIGNOUT_KEY, arrivedInThread, createKeptDrafts, draftBook,
   messageKeyDigest, remotePersonMark, sessionDigest, type KeptMessageRecord,
 } from '../src/ui/chat/drafts.ts';
+import { commands, type Reach } from '../src/ui/chat/commands.ts';
 import type { CatalogueRow } from '../src/catalogue/read-model.ts';
 import type { Message } from '../src/ui/chat/model.ts';
+import type { KeptBackend } from '../../site-header/src/kept.ts';
 
 const baseRow: CatalogueRow = {
   sid: 'session-1', name: 'Build review', operable: true, workStatus: 'idle',
@@ -208,5 +210,121 @@ test('arrivedInThread distinguishes messages sent before vs after the send momen
   assert.equal(await arrivedInThread([mkUser('user:new', 'continue', 10_000)], { text: 'continue', leftAt: 10_000 }), true);
   assert.equal(await arrivedInThread([...before, mkUser('user:t2', 'continue', 10_100)], { text: 'continue', leftAt: 10_000, afterDigest: anchor }), true);
   assert.equal(await arrivedInThread([mkUser('user:first', 'hello', 10_100)], { text: 'hello', leftAt: 10_000, wasEmpty: true }), true);
+});
+
+function tracedBackend() {
+  const inner = createMemoryBackend();
+  const log: string[] = [];
+  const backend: KeptBackend & { readonly data: typeof inner.data; setRefuseWrites: typeof inner.setRefuseWrites } = {
+    data: inner.data,
+    get available() { return inner.available; },
+    setRefuseWrites: (v) => inner.setRefuseWrites(v),
+    async transaction(stores, mode, run, existingOnly) {
+      const res = await inner.transaction(stores, mode, run, existingOnly);
+      if (mode === 'readwrite' && stores.includes('texts')) log.push('tx:complete');
+      return res;
+    },
+    close: () => inner.close(),
+  };
+  return { backend, log };
+}
+
+function mockTerminal(submit: Reach['submit'] = () => false): Reach {
+  const lines = {};
+  return {
+    snapshot: () => ({
+      mapped: true, ended: false, refused: false, view: 'v'.repeat(32), epoch: 7, writable: true,
+      canAcquire: true, canRelease: true, take: 'control.take', unsure: false, catchingUp: false,
+      send: 'send', lines, status: '', resting: true,
+    }),
+    withControl: (run) => run(), submit, interrupt: () => false, doubt() {}, acquire() {},
+  };
+}
+
+test('direct HTTP send writes left transaction-complete before fetch, falls back on refusal, and settles', async () => {
+  const { backend, log } = tracedBackend();
+  const person = await remotePersonMark('tenant-1', 'user-1');
+  const digest = await sessionDigest('node-1', baseRow);
+  const store = openKeptStore({ installed: true, backend, channel: null, now: () => 5_000 });
+  const keptDrafts = createKeptDrafts({ kept: store, now: () => 5_000, schedule: () => () => {} });
+  await keptDrafts.sync(person, 90_000);
+  const { conversation } = draftBook(() => {}, { kept: keptDrafts, titleOf: () => 'Build review' }).of('node-1', baseRow);
+  let nextStatus = 200, refusing = false;
+  const fetcher = (async (url: URL | RequestInfo, init?: RequestInit) => {
+    log.push('fetch:' + String(url));
+    const stored = backend.data.texts.get('remote-draft:' + digest) as KeptMessageRecord | undefined;
+    if (!refusing) assert.equal(stored?.state, 'left', 'left must be committed before fetch');
+    const inputId = new Headers(init?.headers).get('Idempotency-Key') ?? '';
+    return new Response(JSON.stringify({ inputId, disposition: 'applied' }), { status: nextStatus });
+  }) as typeof fetch;
+  const ctrl = commands(baseRow.sid, fetcher, mockTerminal(), conversation, () => ({
+    state: 'live', capabilities: { literalInput: 'installed-qualified', readyForInput: true, revision: 4 },
+    requests: 0, waiting: false, turn: undefined, lastMessage: 'assistant:t1', empty: false,
+  }), () => {}, () => {});
+
+  ctrl.edit('Direct message'); ctrl.send('Direct message');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(log.indexOf('tx:complete') >= 0 && log.indexOf('tx:complete') < log.findIndex((e) => e.startsWith('fetch:')));
+  assert.equal(backend.data.texts.size, 0, 'applied settles and removes record');
+
+  nextStatus = 403;
+  ctrl.edit('Refused message'); ctrl.send('Refused message');
+  await new Promise((r) => setTimeout(r, 10));
+  const afterRefusal = backend.data.texts.get('remote-draft:' + digest) as KeptMessageRecord;
+  assert.deepEqual([afterRefusal?.state, afterRefusal?.text], ['draft', 'Refused message']);
+
+  nextStatus = 500;
+  ctrl.edit('Uncertain message'); ctrl.send('Uncertain message');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal((backend.data.texts.get('remote-draft:' + digest) as KeptMessageRecord)?.state, 'left');
+  ctrl.takeBack();
+
+  refusing = true; backend.setRefuseWrites(true); nextStatus = 200;
+  const fetchesBefore = log.filter((e) => e.startsWith('fetch:')).length;
+  ctrl.edit('Fallback message'); ctrl.send('Fallback message');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(log.filter((e) => e.startsWith('fetch:')).length, fetchesBefore + 1);
+  ctrl.dispose(); keptDrafts.dispose(); store.close();
+});
+
+test('terminal send writes left transaction-complete before submit, falls back on refusal, and settles', async () => {
+  const { backend, log } = tracedBackend();
+  const person = await remotePersonMark('tenant-1', 'user-1');
+  const digest = await sessionDigest('node-1', baseRow);
+  const store = openKeptStore({ installed: true, backend, channel: null, now: () => 6_000 });
+  const keptDrafts = createKeptDrafts({ kept: store, now: () => 6_000, schedule: () => () => {} });
+  await keptDrafts.sync(person, 90_000);
+  const { conversation } = draftBook(() => {}, { kept: keptDrafts, titleOf: () => 'Build review' }).of('node-1', baseRow);
+  let refusing = false;
+  let lastDone: ((result: 'sent' | 'refused' | 'uncertain', reason?: string) => void) | undefined;
+  const terminal = mockTerminal((text, done) => {
+    log.push('submit:' + text);
+    if (!refusing) assert.equal((backend.data.texts.get('remote-draft:' + digest) as KeptMessageRecord | undefined)?.state, 'left');
+    lastDone = done;
+    return true;
+  });
+  const ctrl = commands(baseRow.sid, (async () => new Response(null, { status: 404 })) as typeof fetch, terminal, conversation, () => ({
+    state: 'live', capabilities: { literalInput: 'unavailable', readyForInput: true, revision: 4 },
+    requests: 0, waiting: false, turn: undefined, plain: true, lastMessage: 'assistant:t1', empty: false,
+  }), () => {}, () => {});
+
+  ctrl.edit('Terminal hello'); ctrl.send('Terminal hello');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(log.indexOf('tx:complete') >= 0 && log.indexOf('tx:complete') < log.indexOf('submit:Terminal hello'));
+  lastDone!('sent');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(backend.data.texts.size, 0, 'sent settles and deletes kept record');
+
+  ctrl.edit('Terminal busy'); ctrl.send('Terminal busy');
+  await new Promise((r) => setTimeout(r, 10));
+  lastDone!('refused', 'session-busy');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal((backend.data.texts.get('remote-draft:' + digest) as KeptMessageRecord)?.state, 'draft');
+
+  refusing = true; backend.setRefuseWrites(true);
+  ctrl.edit('Terminal fallback'); ctrl.send('Terminal fallback');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(log.includes('submit:Terminal fallback'));
+  ctrl.dispose(); keptDrafts.dispose(); store.close();
 });
 
