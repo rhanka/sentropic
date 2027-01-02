@@ -52,12 +52,12 @@
 
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the worktree and identify the reader, write path and package gates.
-- [ ] **Lot 1 — Creation and validation**
-  - [ ] Resolve exact, unique element references from the published HTML.
-  - [ ] Use the canonical audited write path and make retries safe.
-  - [ ] Register the scoped, bilingual MCP tool.
+- [x] **Lot 1 — Creation and validation**
+  - [x] Resolve exact, unique element references from the published HTML.
+  - [x] Use the canonical audited write path and make retries safe.
+  - [x] Register the scoped, bilingual MCP tool.
 - [ ] **Lot 2 — Documentation and tests**
-  - [ ] Document limits, target matching and replay in packages/pages/docs/mcp.md.
+  - [x] Document limits, target matching and replay in packages/pages/docs/mcp.md.
   - [ ] Exercise refusals, replay and origin in comments-mcp-create.test.ts.
   - [ ] Check the positioned pin in comments-mcp-create.test.ts with the Pages browser fixture.
 - [ ] **Lot 3 — Final validation**
