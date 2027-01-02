@@ -7,7 +7,7 @@ import type { CommentsReadRequest, CommentsServiceOptions } from '@sentropic/clu
 import type { CapacityDescriptor } from '@sentropic/comments';
 import { COMMENTS_LAYOUT, applyCommentsMigrations, commentsHostHistory } from './migrate.ts';
 import { createCommentsPgDriver } from './driver.ts';
-import type { ListingPage, ListingReader } from './assemble.ts';
+import { sectionOf, type ListingPage, type ListingReader } from './assemble.ts';
 import { BULK_RESOURCE_LIMIT, THREADS_BULK_TAIL, bulkCommentsPage, projectLifecycle } from './bulk-read.ts';
 import { EXPORT_FORMATS, commentsJson, commentsMarkdown, hasHiddenChars, type ExportFormat } from './export.ts';
 import { CommentsReadError, createReadBudget } from './read-budget.ts';
@@ -750,13 +750,26 @@ export function openPagesComments<Actor>(
     const { runtime, grant, listing } = seed;
     const { module } = runtime;
     const tolerateFailure = <T>(read: () => Promise<T>) => noteFailure(read).catch(() => null);
-    const bulk = await bulkCommentsPage(listing, (threadId) => inStore(() => module.withContext(grant, async () => {
+    const annotations = new Set(listing.records.flatMap(record =>
+      record.kind === 'annotation-revision' ? [record.annotationId] : []));
+    const bulk = await bulkCommentsPage(listing, (threadId, annotationId) => inStore(() => module.withContext(grant, async () => {
+      // Resource cursors order chain keys, so an annotation may be on either side of its thread.
+      const annotation = annotationId && !annotations.has(annotationId)
+        ? await noteFailure(() => module.services.read({ scope: page.scope, selection: { kind: 'annotation-revisions', annotationId } }))
+          .catch((error: { code?: string }) => {
+            if (error.code === 'denied' || error.code === 'not-found') return null;
+            throw error;
+          })
+        : null;
+      signal?.throwIfAborted();
       const comments = await tolerateFailure(() => module.services.listThreadComments({
         scope: page.scope, threadId, page: { limit: 8, cursor: null },
       }));
       signal?.throwIfAborted();
       const lifecycle = await tolerateFailure(() => threadLifecycle(module, page, threadId, { limit: 16, cursor: null }));
-      return { threadId, comments, lifecycle: lifecycle && projectLifecycle(lifecycle) };
+      return { threadId, comments, lifecycle: lifecycle && projectLifecycle(lifecycle),
+        ...(annotation && 'kind' in annotation && annotation.kind === 'annotation-revision' &&
+          sectionOf(annotation, page.resource) !== null && { annotation }) };
     })), signal);
     return Response.json(bulk);
   }

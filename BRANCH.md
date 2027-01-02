@@ -1,28 +1,27 @@
-# Feature: Update Pages comments in place after confirmed writes
+# Feature: Show Pages comment threads as each page arrives
 
 ## Objective
-- [x] Keep the current comment list after confirmed add, reply, edit, delete, close, and reopen actions.
-- [x] Refresh after external writes and reconcile uncertain outcomes.
+- [x] Display available threads while the remaining pages load, with a retry after a partial failure.
+- [x] Keep confirmed writes visible and keep thread numbers when the first message is deleted.
 
 ## Scope / Guardrails
-- [x] Work in `tmp/pages-comment-write` on `fix/pages-comments-write-inplace` from `origin/main`.
-- [x] Use Docker-backed Make targets and synthetic data with `ENV=test-pages-comment-write`.
-- [x] Open a draft PR after local tests pass.
+- [x] Work in `tmp/pages-comment-progressive` on `fix/pages-comments-progressive` from `origin/main`.
+- [x] Use Docker-backed Make targets with `ENV=test-pages-comment-progressive` last.
+- [x] Reserve database and browser tests for CI. Keep the PR in draft.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `packages/pages/server/comments/assemble.ts`
+  - `packages/pages/server/comments/bulk-read.ts`
   - `packages/pages/server/comments/comments.ts`
-  - `packages/pages/server/comments/page-writes.ts`
+  - `packages/pages/shell/svelte/build.mjs`
   - `packages/pages/shell/svelte/src/Reader.svelte`
-  - `packages/pages/shell/svelte/src/App.svelte`
   - `packages/pages/shell/svelte/src/reader-comments.ts`
-  - `packages/pages/shell/svelte/src/outbox.ts`
-  - `packages/pages/tests/page-writes.test.ts`
+  - `packages/pages/shell/svelte/src/reader-thread-numbers.ts`
+  - `packages/pages/tests/comments-bulk-read.test.ts`
+  - `packages/pages/tests/reader-comments-progressive.test.ts`
   - `packages/pages/tests/reader-comments-late.test.ts`
-  - `packages/pages/tests/comments-edit-delete.test.ts`
-  - `packages/pages/tests/any-page-fallback.test.ts`
-  - `packages/pages/tests/artifact-frame.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -37,30 +36,28 @@
   - [ ] Record rationale, impact, and rollback in the feedback loop if an exception is needed.
 
 ## Feedback Loop
-- [x] BR1499-EX1: Extend test scope to `artifact-frame.test.ts` so the draft retry case uses an unconfirmed close. Test fixture only. Roll back by reverting this exception and the fixture change together.
-- [x] BR1499-EX2: Integrate PR #1498 and its existing bulk-read implementation and tests so partial results and retries work alongside in-place writes and the declared anchors from PR #1497. Roll back by reverting the PR #1498 merge.
+- [x] Preserve creation order within each bulk page using the thread registration time after CI caught a swapped MCP pin.
+- [x] Compute chronological ranks across the completed listing and suppress numbers throughout partial loads and failures.
 
 ## AI Flaky tests
-- [x] No AI provider tests in this scope.
+- [x] Work covers deterministic comments fixtures.
 
 ## Orchestration Mode (AI-selected)
-- [x] Single isolated branch for one Pages fix.
+- [x] Single isolated branch for the Pages comments reader.
 
 ## UAT Management (in orchestration context)
-- [x] Verify the reader actions and cross-tab refresh with synthetic browser fixtures.
+- [ ] Verify progressive loading and deletion using synthetic Pages fixtures in CI.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Create the worktree and check the branch with harness.
-  - [x] Identify unconditional reloads and the page-wide write mark.
-- [x] **Lot 1 — Apply confirmed writes locally**
-  - [x] Apply edit, delete, and lifecycle changes and keep reconciliation for incomplete results.
-  - [x] Scope the poll mark to writes from outside the reader.
-- [ ] **Lot 2 — Regression coverage and draft PR**
-  - [x] Verify add, reply, edit, delete, close, and external refresh in `comments-edit-delete.test.ts`.
-  - [x] Verify missing confirmation, lost responses, and concurrent listings in `reader-comments-late.test.ts` and `any-page-fallback.test.ts`.
-  - [x] Test per-reader write marks in `page-writes.test.ts`.
-  - [x] Run related reader and outbox tests with `make test-pages` and `make -f packages/pages/Makefile test-pages-db`.
-  - [x] Run `make typecheck-pages` and `make scope-check`.
-  - [x] Run the full frame and comment suites after correcting the draft retry fixture.
-  - [ ] Open a draft PR.
+  - [x] Verify the branch with harness and trace both symptoms against main and its parent.
+- [x] **Lot 1 — Progressive listing**
+  - [x] Return the authorized annotation alongside each thread head so resource cursors can be rendered independently.
+  - [x] Reuse the existing assembler, keep available rows through a failed continuation, and reconcile confirmed writes.
+  - [x] Cover delayed pages, partial failures, retry, and concurrent writes in `reader-comments-progressive.test.ts`.
+- [x] **Lot 2 — Stable thread numbers**
+  - [x] Assign a number per thread for the reader view and use it in both the panel and pins.
+  - [x] Add CI browser coverage for partial results and stable numbering after deleting the first message in `reader-comments-late.test.ts`.
+- [ ] **Lot 3 — Final validation**
+  - [x] Run Pages typecheck, lint, and source unit tests.
+  - [ ] Open a draft PR from this plan and verify GitHub Actions, including the Pages browser and database gates.
