@@ -59,5 +59,5 @@
   - [x] Add a CI comparison of both SQL versions on 120 threads with replies and edits in the CI comments lane.
 - [ ] **Lot 2 — Final validation**
   - [ ] Run Cluster Mesh typecheck, lint and scoped source tests.
-  - [ ] Bump Cluster Mesh and synchronize its version references and lock metadata.
+  - [x] Bump Cluster Mesh and synchronize its version references and lock metadata.
   - [ ] Open a draft PR and read the PostgreSQL measurements in CI.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.62.1
+
+- Comment listings check shared coverage ancestors once per listing query.
+
 ## 0.62.0
 
 - `cluster-mesh cluster enroll` links this workstation to a Remote site: sign-in in a browser or on a phone, a code, then the approval with a passkey. Without an option it uses the production site; `--site <https origin>` names another one.
