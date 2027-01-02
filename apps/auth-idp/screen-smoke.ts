@@ -145,7 +145,7 @@ const checkLoopbackConsent = async (page: Page): Promise<void> => {
 const checkOAuthTransport = async (page: Page): Promise<void> => {
   const unavailable = 'Connexion impossible pour le moment. Réessayez dans quelques minutes.';
   const expired = 'Ce lien de connexion a expiré. Rouvrez la page que vous vouliez voir.';
-  const loginButton = page.getByRole('button', { name: "Se connecter avec ma clé d'accès", exact: true });
+  const loginButton = page.getByRole('button', { name: "Connexion", exact: true });
   const timeout = { timeout: 5000 };
   const consent = '/auth/oauth/consent?state=fixture';
   const callback = 'https://example.com/callback';

@@ -62,7 +62,7 @@
   - [ ] Check the affected publication, reader and sharing browser suites.
 - [ ] **Lot 3 — Auth**
   - [x] Update the Auth presets and IdP actions.
-  - [ ] Update the matching Auth browser selectors.
+  - [x] Update the matching Auth browser selectors.
   - [ ] Run `make test-auth-ui` and check the Auth browser assertions.
 - [ ] **Lot 4 — Final validation**
   - [ ] Verify scope and open a draft pull request.

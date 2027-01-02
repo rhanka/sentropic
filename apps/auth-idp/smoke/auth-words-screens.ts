@@ -7,8 +7,8 @@ const expiredEn = 'This sign-in link has expired. Open the page you wanted to se
 const createdFr = "Votre clé d'accès est créée.";
 const newKeyFr = "Votre nouvelle clé d'accès est créée.";
 const unavailableFr = 'Connexion impossible pour le moment. Réessayez dans quelques minutes.';
-const loginFr = "Se connecter avec ma clé d'accès";
-const createFr = "Créer ma clé d'accès";
+const loginFr = "Connexion";
+const createFr = "Enregistrer";
 const deadline = { timeout: 5000 };
 
 async function checkExpiredScreen(page: Page, french: boolean): Promise<void> {
@@ -61,7 +61,7 @@ async function checkFrame(alert: Locator): Promise<void> {
 
 async function verifyEmail(page: Page): Promise<void> {
   await page.getByRole('textbox', { name: 'Email', exact: true }).fill(email);
-  await page.getByRole('button', { name: 'Obtenir un code', exact: true }).click(deadline);
+  await page.getByRole('button', { name: 'Envoyer', exact: true }).click(deadline);
   for (let index = 0; index < 6; index++) {
     await page.locator(`#auth-ui-code-${index}`).fill(String(index + 1));
   }
@@ -77,22 +77,23 @@ export async function runAuthWordsSmoke(baseURL: string): Promise<void> {
       await page.goto('/auth/login');
       await checkHeight(page.getByRole('button', { name: loginFr, exact: true }), 44);
       await page.getByText('Avec votre empreinte, votre visage ou le code de votre appareil.', { exact: true }).waitFor(deadline);
-      await checkSingleLine(page.getByRole('link', { name: 'Première visite ? Créer mon compte', exact: true }));
+      await page.getByText('Pas encore de compte ?', { exact: true }).waitFor(deadline);
+      await checkSingleLine(page.getByRole('link', { name: "S'inscrire", exact: true }));
       await checkSingleLine(page.getByRole('button', { name: loginFr, exact: true }));
       await checkColumn(page.locator('st-login-screen .st-login__panel'), width);
       await fixture.capture('login', width);
 
-      await page.getByRole('link', { name: "J'ai perdu mon appareil", exact: true }).click(deadline);
+      await page.getByRole('link', { name: "Appareil perdu", exact: true }).click(deadline);
       await page.getByText("Vous recevrez un code par e-mail, puis vous créerez une nouvelle clé d'accès.", { exact: true }).waitFor(deadline);
-      await page.getByRole('link', { name: "Créer une nouvelle clé d'accès", exact: true }).waitFor(deadline);
+      await page.getByRole('link', { name: "Nouvel appareil", exact: true }).waitFor(deadline);
       await checkFrame(page.locator('.st-alert--info'));
       await checkColumn(page.locator('.auth-ui-login'), width);
-      const back = page.getByRole('button', { name: 'Retour à la connexion normale' });
+      const back = page.getByRole('button', { name: 'Retour' });
       assert.equal(await back.evaluate((node) => getComputedStyle(node).borderTopWidth), '1px');
       assert.notEqual(await back.evaluate((node) => getComputedStyle(node).borderTopColor), 'rgba(0, 0, 0, 0)');
       await fixture.capture('lost-device', width);
       if (width === 390) {
-        await page.getByRole('link', { name: "Créer une nouvelle clé d'accès", exact: true }).click(deadline);
+        await page.getByRole('link', { name: "Nouvel appareil", exact: true }).click(deadline);
         await verifyEmail(page);
         await page.getByRole('button', { name: createFr, exact: true }).click(deadline);
         await page.getByText(newKeyFr, { exact: true }).waitFor(deadline);
@@ -119,7 +120,7 @@ export async function runAuthWordsSmoke(baseURL: string): Promise<void> {
       await page.goto('/auth/register?continue=active');
       await page.getByRole('heading', { name: 'Créer mon compte', exact: true }).waitFor(deadline);
       await page.getByText("Un code par e-mail, puis une clé d'accès.", { exact: true }).waitFor(deadline);
-      await checkHeight(page.getByRole('button', { name: 'Obtenir un code', exact: true }), width === 390 ? 44 : 36);
+      await checkHeight(page.getByRole('button', { name: 'Envoyer', exact: true }), width === 390 ? 44 : 36);
       await checkColumn(page.locator('.auth-ui-register'), width);
       await fixture.capture('registration-start', width);
       await verifyEmail(page);
@@ -258,7 +259,7 @@ export async function runAuthWordsSmoke(baseURL: string): Promise<void> {
     fixture.reset();
     await page.setViewportSize({ width: 390, height: 900 });
     await page.goto('/auth/login');
-    await page.getByRole('button', { name: 'Sign in with my passkey', exact: true }).waitFor(deadline);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor(deadline);
     await fixture.capture('login', 390, 'en');
     await page.goto('/auth/login?continue=expired');
     await checkExpiredScreen(page, false);

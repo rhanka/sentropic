@@ -72,7 +72,7 @@ test('F11 registration, independent approvals, members, suspension and login', a
     await user.page.evaluate(() => sessionStorage.clear());
     await user.page.goto('/auth/login?returnUrl=/settings');
     const login = user.page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/auth/login/verify'));
-    await user.page.getByRole('button', { name: 'Sign in with passkey', exact: true }).click();
+    await user.page.getByRole('button', { name: 'Sign in', exact: true }).click();
     expect((await login).status()).toBe(200);
     await expect(user.page).toHaveURL(/\/settings$/);
     expect((await get('/session')).status()).toBe(401); // A new login never resurrects the revoked one.
