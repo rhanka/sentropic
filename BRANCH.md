@@ -17,6 +17,7 @@
   - `packages/pages/shell/svelte/src/Reader.svelte`
   - `packages/pages/tests/comments-bulk-read.test.ts`
   - `packages/pages/tests/comments-listings.test.ts`
+  - `packages/pages/tests/kept-comments-browser.test.ts`
   - `packages/pages/tests/reader-comments-late.test.ts`
   - `packages/pages/tests/reader-comments-wait.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
@@ -53,6 +54,7 @@
   - [x] Read bulk pages with legacy compatibility and show an inline retry for partial results.
   - [x] Verify the 100-thread request count and pagination with `comments-bulk-read.test.ts`.
   - [x] Exercise partial failure and retry in `reader-comments-late.test.ts`.
+  - [x] Count bulk relists in the existing kept-comments receipt test.
 - [ ] **Lot 3 — Final validation**
   - [ ] Run Pages typecheck, lint, and Pages tests including PostgreSQL coverage.
   - [ ] Open the draft PR and record CI status.
