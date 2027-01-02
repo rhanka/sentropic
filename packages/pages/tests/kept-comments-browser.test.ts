@@ -153,7 +153,9 @@ test('recorded comment whose answer is cut survives close and reopen as one comm
     assert.equal(await keptTextsCount(reopened), 0);
     assert.equal(await countText('Recorded before cut'), 1);
     let relists = 0;
-    reopened.on('request', (request) => { if (new URL(request.url()).pathname.endsWith('/threads/by-resource')) relists++; });
+    reopened.on('request', (request) => {
+      if (/\/threads\/(bulk|by-resource)$/.test(new URL(request.url()).pathname)) relists++;
+    });
     await reopened.locator('button.st-review-pin').first().click();
     await reopened.getByLabel('Reply to thread').fill('Added from the receipt');
     await reopened.getByRole('button', { name: 'Reply', exact: true }).click();

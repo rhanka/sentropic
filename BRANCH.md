@@ -38,6 +38,7 @@
 
 ## Feedback Loop
 - [x] BR1499-EX1: Extend test scope to `artifact-frame.test.ts` so the draft retry case uses an unconfirmed close. Test fixture only. Roll back by reverting this exception and the fixture change together.
+- [x] BR1499-EX2: Integrate PR #1498 and its existing bulk-read implementation and tests so partial results and retries work alongside in-place writes and the declared anchors from PR #1497. Roll back by reverting the PR #1498 merge.
 
 ## AI Flaky tests
 - [x] No AI provider tests in this scope.
