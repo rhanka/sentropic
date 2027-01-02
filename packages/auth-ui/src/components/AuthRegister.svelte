@@ -360,8 +360,8 @@
       <Button variant="primary" type="submit" disabled={loading || codeString.length !== CODE_LENGTH}>
         {loading ? resolvedLabels.registerVerifyingCode : resolvedLabels.registerVerifyCode}
       </Button>
-      <Button variant="secondary" type="button" onclick={backToEmail}>
-        {resolvedLabels.registerChangeEmail}
+      <Button variant="secondary" type="button" onclick={backToEmail} aria-label={resolvedLabels.registerChangeEmail}>
+        {resolvedLabels.registerChangeEmailShort ?? resolvedLabels.registerChangeEmail}
       </Button>
     </form>
   {:else if step === 'webauthn'}

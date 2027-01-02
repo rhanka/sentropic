@@ -119,7 +119,9 @@
       <Button variant="primary" type="submit" disabled={loading || code.trim().length !== 6}>
         {loading ? resolvedLabels.registerVerifyingCode : resolvedLabels.registerVerifyCode}
       </Button>
-      <Button variant="secondary" type="button" onclick={changeEmail}>{resolvedLabels.registerChangeEmail}</Button>
+      <Button variant="secondary" type="button" onclick={changeEmail} aria-label={resolvedLabels.registerChangeEmail}>
+        {resolvedLabels.registerChangeEmailShort ?? resolvedLabels.registerChangeEmail}
+      </Button>
     </form>
   {/if}
 </div>

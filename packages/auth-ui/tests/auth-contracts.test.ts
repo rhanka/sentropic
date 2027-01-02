@@ -53,6 +53,10 @@ describe('auth UI contracts', () => {
     const labels = createFrenchAuthUiLabels();
     expect(labels.loginButton).toBe('Connexion');
     expect(labels.devicePairTitle).toBe('Appairer un appareil');
+    expect(labels.devicePairConfirmShort).toBe('Appairer');
+    expect(labels.devicePairConfirm).toBe("Appairer l'appareil");
+    expect(createDefaultAuthUiLabels({ registerChangeEmail: 'Use another address' }).registerChangeEmailShort)
+      .toBe('Use another address');
     expect(JSON.stringify(labels)).not.toContain('Sentropic');
   });
 

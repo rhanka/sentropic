@@ -149,7 +149,9 @@
 
   {#if federationProviders.length > 0}
     <div class="auth-ui-identities__link">
-      <Typography variant="h5" as="h2">{resolvedLabels.identitiesLinkAnother}</Typography>
+      <Typography variant="h5" as="h2" aria-label={resolvedLabels.identitiesLinkAnother}>
+        {resolvedLabels.identitiesLinkAnotherShort ?? resolvedLabels.identitiesLinkAnother}
+      </Typography>
       <AuthFederationButtons
         providers={federationProviders}
         {labels}
