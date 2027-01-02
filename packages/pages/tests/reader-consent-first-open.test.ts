@@ -299,6 +299,6 @@ test('browser e2e: create then open immediately, the published frame opens with 
   const reader = page.frameLocator('iframe.published-page');
   await reader.getByRole('heading', { name: 'Browser first open' }).waitFor();
   assert.equal(await page.locator('.reader-error').count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Allow reader' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Allow', exact: true }).count(), 0);
   assert.equal(grants.at(-1), 204);
 });

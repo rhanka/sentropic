@@ -12,7 +12,7 @@ const databaseUrl = process.env.DATABASE_URL;
 const pageHtml = '<!doctype html><title>Open</title><h1>Published page</h1>';
 
 // Consent screen copy before this change: none of it may show on open any more.
-const consentCopy = /Ouvrir la page publiée|Autoriser la lecture|Open the published page|Allow reader/;
+const consentCopy = /^(Ouvrir la page publiée|Autoriser|Open the published page|Allow)$/;
 
 function grantsOf(page: Page) {
   const grants: number[] = [];
@@ -96,7 +96,7 @@ test('auto-consent skips read-only accounts and caps retries at two per page ope
       await page.goto(`${site}/p/${artifactId}`);
       await page.getByText('La lecture de cette version nécessite un accord déjà enregistré.').waitFor({ timeout: 30_000 });
       assert.equal(await page.locator('iframe.published-page').count(), 0);
-      assert.equal(await page.getByRole('button', { name: 'Autoriser la lecture' }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Autoriser', exact: true }).count(), 0);
       assert.deepEqual(grants, []);
     }
 
@@ -106,7 +106,7 @@ test('auto-consent skips read-only accounts and caps retries at two per page ope
       const grants = grantsOf(page);
       await page.route('**/reader-consents/grant', (route) => route.fulfill({ status: 500, json: { code: 'internal_error' } }));
       await page.goto(`${site}/p/${artifactId}`);
-      await page.getByRole('button', { name: 'Autoriser la lecture' }).waitFor({ timeout: 30_000 });
+      await page.getByRole('button', { name: 'Autoriser', exact: true }).waitFor({ timeout: 30_000 });
       assert.equal(await page.locator('iframe.published-page').count(), 0);
       assert.deepEqual(grants, [500, 500]);
     }
@@ -130,7 +130,7 @@ test('auto-consent skips read-only accounts and caps retries at two per page ope
         return route.fulfill({ status: 403, json: { code: 'release_mismatch' } });
       });
       await page.goto(`${site}/p/${artifactId}`);
-      await page.getByRole('button', { name: 'Autoriser la lecture' }).waitFor({ timeout: 30_000 });
+      await page.getByRole('button', { name: 'Autoriser', exact: true }).waitFor({ timeout: 30_000 });
       assert.equal(await page.locator('iframe.published-page').count(), 0);
       assert.deepEqual(grants, [403, 403]);
       assert.deepEqual(grantedReleases, [
