@@ -1,8 +1,8 @@
 # Feature: Show Pages comment threads as each page arrives
 
 ## Objective
-- [ ] Display available threads while the remaining pages load, with a retry after a partial failure.
-- [ ] Keep confirmed writes visible and keep thread numbers when the first message is deleted.
+- [x] Display available threads while the remaining pages load, with a retry after a partial failure.
+- [x] Keep confirmed writes visible and keep thread numbers when the first message is deleted.
 
 ## Scope / Guardrails
 - [x] Work in `tmp/pages-comment-progressive` on `fix/pages-comments-progressive` from `origin/main`.
@@ -54,7 +54,7 @@
   - [x] Reuse the existing assembler, keep available rows through a failed continuation, and reconcile confirmed writes.
   - [ ] Cover delayed pages, partial failures, retry, and concurrent writes in `reader-comments-progressive.test.ts`.
 - [ ] **Lot 2 — Stable thread numbers**
-  - [ ] Assign a number per thread for the reader view and use it in both the panel and pins.
+  - [x] Assign a number per thread for the reader view and use it in both the panel and pins.
   - [ ] Verify deletion of the first message leaves the reply and thread number visible in `reader-comments-late.test.ts`.
 - [ ] **Lot 3 — Final validation**
   - [ ] Run Pages typecheck, lint, and source unit tests.

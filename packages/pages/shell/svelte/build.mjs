@@ -8,6 +8,7 @@ import { selectionDigest } from '../../core/src/review/selection-pin.ts';
 import { requireTranslated } from './comment-labels.mjs';
 
 const app = fileURLToPath(new URL('../../', import.meta.url));
+const threadNumbers = JSON.stringify(fileURLToPath(new URL('./src/reader-thread-numbers.ts', import.meta.url)));
 const styles = new Map();
 requireTranslated();
 
@@ -35,15 +36,34 @@ const { metafile } = await build({
       });
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         let source = await readFile(path, 'utf8');
-        if (path.endsWith('/@sentropic/design-system-svelte/dist/CommentLayer.svelte')) {
+        const capture = path.endsWith('/src/selection/ReviewCapture.svelte');
+        const layer = path.endsWith('/@sentropic/design-system-svelte/dist/CommentLayer.svelte');
+        if (capture || layer) {
+          // Both components must enumerate thread handles in the same order.
+          const group = 'groupCommentsIntoThreads(comments)';
+          const number = 'threads.findIndex(row => row.threadId === id) + 1';
+          const captureImports = 'import { tick, setContext';
+          if (!source.includes(group) || (capture && (!source.includes(number) || !source.includes(captureImports)))) {
+            throw new Error('Recheck Pages thread numbering after updating the review components.');
+          }
+          source = source.replace(group, 'groupReaderThreads(comments)');
+          if (capture) {
+            source = source.replace(captureImports, `import { groupReaderThreads, readerThreadNumber } from ${threadNumbers};\n  ${captureImports}`)
+              .replace(number, 'readerThreadNumber(threads.find(row => row.threadId === id))');
+          }
+        }
+        if (layer) {
           // Keep the published pin, reveal and collision handling. One thread
           // gets one slot, even when two readers selected the same element.
           const adaptations = [
-            ['<script>import { tick, untrack }', `<script>import { getContext } from "svelte";
+            ['<script>import { tick, untrack }', `<script>import { groupReaderThreads } from ${threadNumbers};
+import { getContext } from "svelte";
 const pages = getContext("pages-panel");
 import { tick, untrack }`],
             ['const key = thread.sectionKey ?? thread.threadId;', 'const key = thread.threadId;'],
             ['sectionKey: key,', 'sectionKey: first.thread.sectionKey,'],
+            ['index: first.order + 1,', 'index: pages.number(first.thread.threadId),'],
+            ['primaryIndex: first.order + 1,', 'primaryIndex: pages.number(first.thread.threadId),'],
             ['layoutPinBox(first.box, totalComments, isCluster, frameSize, framePinSlot)', 'pages.pin(first.box, first.thread.threadId, frameSize)'],
             // Stack back up from the bottom instead of shifting onto the page.
             // The numbered discs are 32px tall, with a 4px active ring.
