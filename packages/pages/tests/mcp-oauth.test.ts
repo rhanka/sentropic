@@ -64,7 +64,7 @@ const WRITE_TOOLS = [
   'artifacts_ensure', 'artifacts_publish', 'artifacts_create_upload', 'artifacts_commit_upload',
   'artifacts_set_access', 'artifacts_delete', 'artifacts_revert', 'artifacts_publish_bundle',
   'artifacts_revoke_reader_consent', 'artifacts_create_upload_page', 'artifacts_publish_bundle_v2',
-  'artifacts_comments_reply', 'artifacts_comments_close', 'artifacts_comments_reopen', 'artifacts_comments_follow',
+  'artifacts_comments_reply', 'artifacts_comments_close', 'artifacts_comments_reopen', 'artifacts_comments_follow', 'artifacts_comments_create',
   'artifacts_invite', 'artifacts_cancel_invitation', 'artifacts_set_visibility',
 ];
 
