@@ -11,11 +11,13 @@ import type { PgInstalledContext } from './installed-contracts.js';
 import { REGISTERED_PG_EFFECTS } from './registered-effects.js';
 import { beginPgStaged, stagePgFragment, inspectPgStaged } from './staged.js';
 import { readPgPage } from './readers.js';
+import { PgReadBatch } from './read-batch.js';
 export const createPgInstalledContext = async (
   core: PgCore,
   grant: ScopeGrant<unknown>,
   tx: PgTx,
   readOnly = false,
+  session = tx.session,
 ) => {
   const checks: (() => Promise<void>)[] = [];
   let closed = false;
@@ -28,10 +30,10 @@ export const createPgInstalledContext = async (
   };
   const metadata = async (chain: string) => {
     live();
-    return core.roots.get<PgChain>(tx.session, tx.root, 'chain', chain);
+    return core.roots.get<PgChain>(session, tx.root, 'chain', chain);
   };
   const context: PgInstalledContext = Object.freeze<PgInstalledContext>({
-    session: tx.session,
+    session,
     get root() {
       live();
       return tx.root;
@@ -46,11 +48,11 @@ export const createPgInstalledContext = async (
       incarnation: core.incarnation,
       stream: core.incarnation,
     }),
-    policy: (await core.roots.get<PurgePolicy>(tx.session, tx.root, 'policy', 'purge')) ?? 'unconfigured',
+    policy: (await core.roots.get<PurgePolicy>(session, tx.root, 'policy', 'purge')) ?? 'unconfigured',
     available: async (target) => {
       live();
       try {
-        await core.visible(tx.session, tx.root, target);
+        await core.visible(session, tx.root, target);
         return true;
       } catch (error) {
         if (error instanceof StorageDeniedError) return false;
@@ -62,7 +64,7 @@ export const createPgInstalledContext = async (
       const head = await metadata(chain);
       if (!head) return null;
       const ref = await core.roots.get<PgChainRef>(
-        tx.session,
+        session,
         tx.root,
         'chain-record',
         chainRecordKey(chain, head.count - 1),
@@ -71,24 +73,24 @@ export const createPgInstalledContext = async (
       return {
         hash: head.head,
         sequence: head.count,
-        bytes: decodePgUtf8(await core.roots.readPayload(tx.session, grant.scope, ref.payload)),
+        bytes: decodePgUtf8(await core.roots.readPayload(session, grant.scope, ref.payload)),
       };
     },
     aggregate: async (key: string) => {
       live();
-      const ref = await core.roots.get<{ version: number; payload: string }>(tx.session, tx.root, 'aggregate', key);
+      const ref = await core.roots.get<{ version: number; payload: string }>(session, tx.root, 'aggregate', key);
       return ref
         ? {
             version: ref.version,
             value: decodePgJson<EncodedValue>(
-              decodePgUtf8(await core.roots.readPayload(tx.session, grant.scope, ref.payload)),
+              decodePgUtf8(await core.roots.readPayload(session, grant.scope, ref.payload)),
             ),
           }
         : null;
     },
     index: async (key: string) => {
       live();
-      return core.roots.get<IdempotencyEntry>(tx.session, tx.root, 'index', key);
+      return core.roots.get<IdempotencyEntry>(session, tx.root, 'index', key);
     },
     apply: async (unit) => {
       writable();
@@ -120,7 +122,7 @@ export const createPgInstalledContext = async (
       const limits = core.work();
       if (limit > limits.maxRecords || bytes > limits.maxEncodedBytes)
         throw new StorageInvalidCommandError('installed page exceeds configured work limits');
-      return readPgPage(core, tx.session, grant, tx.root, chain, limit, cursor, bytes);
+      return readPgPage(core, session, grant, tx.root, chain, limit, cursor, bytes);
     },
   });
   return {
@@ -155,10 +157,12 @@ export const runPgInstalled = async (
   if (definition.operation === 'read') {
     const read = async (tx: PgTx) => {
       await core.check(tx.session, grant, 'read');
-      const scope = await createPgInstalledContext(core, grant, tx, true);
+      const batch = definition.batchReads ? new PgReadBatch(tx.session) : undefined;
+      const scope = await createPgInstalledContext(core, grant, tx, true, batch);
       const check = () => core.check(tx.session, grant, 'read');
       tx.revalidators.add(check);
       const result = await definition.execute(input, scope.context);
+      batch?.assertSucceeded();
       await scope.finish();
       await check();
       return ownPgValue(result);

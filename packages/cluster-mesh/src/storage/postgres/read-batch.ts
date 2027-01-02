@@ -1,0 +1,74 @@
+import type { PgSession, SqlResult, SqlStatement, SqlValue } from './protocol.js';
+
+interface PendingRead {
+  readonly values: readonly SqlValue[];
+  resolve(result: SqlResult): void;
+  reject(error: unknown): void;
+}
+
+/** The installed reader owns this session for one immutable root and grant. */
+export class PgReadBatch implements PgSession {
+  readonly #reads = new Map<string, Map<string, Promise<SqlResult>>>();
+  readonly #pending = new Map<string, PendingRead[]>();
+  #failure?: { error: unknown };
+
+  constructor(private readonly session: PgSession) {}
+
+  execute({ text, values }: SqlStatement): Promise<SqlResult> {
+    let memo = this.#reads.get(text);
+    if (!memo) this.#reads.set(text, memo = new Map());
+    const key = JSON.stringify(values, (_, value) => typeof value === 'bigint' ? { bigint: String(value) } : value);
+    const cached = memo.get(key);
+    if (cached) return cached;
+    const result = new Promise<SqlResult>((resolve, reject) => {
+      let pending = this.#pending.get(text);
+      if (!pending) {
+        this.#pending.set(text, pending = []);
+        const group = pending;
+        setImmediate(() => {
+          this.#pending.delete(text);
+          void this.#flush(text, group);
+        });
+      }
+      pending.push({ values, resolve, reject });
+    });
+    memo.set(key, result);
+    return result;
+  }
+
+  // PostgreSQL aborts the transaction on a statement failure. A child handling
+  // its own access or decoding error must never hide a failed SQL statement.
+  assertSucceeded() {
+    if (this.#failure) throw this.#failure.error;
+  }
+
+  async #flush(text: string, group: readonly PendingRead[]) {
+    try {
+      if (group.length === 1) {
+        group[0]!.resolve(await this.session.execute({ text, values: group[0]!.values }));
+        return;
+      }
+      // Shape and identifiers come from the installed reader. All runtime values
+      // stay bound, and the outer order preserves each subquery's cursor order.
+      const values: SqlValue[] = [];
+      const branches = group.map((read, index) => {
+        const offset = values.length;
+        const query = text.replace(/\$(\d+)/g, (_, n: string) => '$' + (offset + Number(n)));
+        values.push(...read.values);
+        return `(SELECT ${index} AS batch_slot, row_number() OVER () AS batch_position, result.*
+          FROM (${query}) result)`;
+      });
+      const result = await this.session.execute({
+        text: branches.join('\nUNION ALL\n') + '\nORDER BY batch_slot, batch_position',
+        values,
+      });
+      const rows: Record<string, unknown>[][] = group.map(() => []);
+      for (const { batch_slot, batch_position: _position, ...row } of result.rows)
+        rows[Number(batch_slot)]!.push(row);
+      group.forEach((read, index) => read.resolve({ rows: rows[index]! }));
+    } catch (error) {
+      this.#failure ??= { error };
+      group.forEach((read) => read.reject(error));
+    }
+  }
+}

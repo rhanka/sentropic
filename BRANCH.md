@@ -14,6 +14,13 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/src/comments/listing-page.ts`
+  - `packages/cluster-mesh/src/comments/bulk-listing.ts`
+  - `packages/cluster-mesh/src/comments/command-services.ts`
+  - `packages/cluster-mesh/src/comments/postgres.ts`
+  - `packages/cluster-mesh/src/storage/postgres/installed*.ts`
+  - `packages/cluster-mesh/src/storage/postgres/read-batch.ts`
+  - `packages/pages/server/comments/comments.ts`
+  - `packages/pages/package*.json`
   - `packages/cluster-mesh/tests/comments-coverage-*.spec.ts`
   - `packages/cluster-mesh/tests/storage/comments-coverage-probe.ts`
   - `packages/cluster-mesh/package.json`
@@ -61,3 +68,7 @@
   - [ ] Run Cluster Mesh typecheck, lint and scoped source tests.
   - [x] Bump Cluster Mesh and synchronize its version references and lock metadata.
   - [ ] Open a draft PR and read the PostgreSQL measurements in CI.
+- [ ] **Lot 3 — Bulk page reads**
+  - [ ] Batch child reads at one root and compare authority, availability, ordering, and continuation with the previous page.
+  - [ ] Record SQL by caller and statement, map lookups and timings in the CI coverage page test.
+  - [ ] Prepare the Pages integration and verify when its registry pin can be resolved.
