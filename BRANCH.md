@@ -1,63 +1,63 @@
-# Feature: Show Pages comment threads as each page arrives
+# Feature: Speed up comment coverage reads
 
 ## Objective
-- [x] Display available threads while the remaining pages load, with a retry after a partial failure.
-- [x] Keep confirmed writes visible and keep thread numbers when the first message is deleted.
+- Reduce redundant PostgreSQL map lookups on the Pages bulk comment read.
 
 ## Scope / Guardrails
-- [x] Work in `tmp/pages-comment-progressive` on `fix/pages-comments-progressive` from `origin/main`.
-- [x] Use Docker-backed Make targets with `ENV=test-pages-comment-progressive` last.
-- [x] Reserve database and browser tests for CI. Keep the PR in draft.
+- [x] Use the isolated `tmp/comments-coverage` worktree.
+- [x] Reserve local `ENV=test-comments-coverage` for source tests and static checks.
+- [x] Run PostgreSQL measurements in the existing disposable CI comments lane.
+- [x] Preserve the current-root visibility check, chain depth and cycle rules.
+- [x] Use make only for validation and commit commands. Pass `ENV` last.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/pages/server/comments/assemble.ts`
-  - `packages/pages/server/comments/bulk-read.ts`
-  - `packages/pages/server/comments/comments.ts`
-  - `packages/pages/shell/svelte/build.mjs`
-  - `packages/pages/shell/svelte/src/Reader.svelte`
-  - `packages/pages/shell/svelte/src/reader-comments.ts`
-  - `packages/pages/shell/svelte/src/reader-thread-numbers.ts`
-  - `packages/pages/tests/comments-bulk-read.test.ts`
-  - `packages/pages/tests/reader-comments-progressive.test.ts`
-  - `packages/pages/tests/reader-comments-late.test.ts`
+  - `packages/cluster-mesh/src/comments/listing-page.ts`
+  - `packages/cluster-mesh/tests/comments-coverage-*.spec.ts`
+  - `packages/cluster-mesh/tests/storage/comments-coverage-probe.ts`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/assets/remote-capture/gemini/gemini-extension.json`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
+  - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
+  - `packages/remote/package.json`
+  - `package-lock.json`
+  - `api/package-lock.json`
+  - `ui/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
-  - `packages/pages/shell/svelte/src/selection/**`
-  - `packages/pages/core/src/review/anchor.ts`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
 - **Exception process**:
-  - [ ] Record rationale, impact, and rollback in the feedback loop if an exception is needed.
+  - [x] Record any exception in the feedback loop with its reason, impact and rollback.
 
 ## Feedback Loop
-- [x] Preserve creation order within each bulk page using the thread registration time after CI caught a swapped MCP pin.
-- [x] Compute chronological ranks across the completed listing and suppress numbers throughout partial loads and failures.
+- [x] PostgreSQL and browser tests are CI-only for this branch due to local disk pressure.
 
 ## AI Flaky tests
-- [x] Work covers deterministic comments fixtures.
+- [x] No AI test exceptions requested.
 
 ## Orchestration Mode (AI-selected)
-- [x] Single isolated branch for the Pages comments reader.
+- [x] **Mono-branch + cherry-pick** (one integrated scope and CI run).
 
 ## UAT Management (in orchestration context)
-- [ ] Verify progressive loading and deletion using synthetic Pages fixtures in CI.
+- [x] The read response and UI behavior are covered through the existing qualification suites.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Verify the branch with harness and trace both symptoms against main and its parent.
-- [x] **Lot 1 — Progressive listing**
-  - [x] Return the authorized annotation alongside each thread head so resource cursors can be rendered independently.
-  - [x] Reuse the existing assembler, keep available rows through a failed continuation, and reconcile confirmed writes.
-  - [x] Cover delayed pages, partial failures, retry, and concurrent writes in `reader-comments-progressive.test.ts`.
-- [x] **Lot 2 — Stable thread numbers**
-  - [x] Assign a number per thread for the reader view and use it in both the panel and pins.
-  - [x] Add CI browser coverage for partial results and stable numbering after deleting the first message in `reader-comments-late.test.ts`.
-- [ ] **Lot 3 — Final validation**
-  - [x] Run Pages typecheck, lint, and source unit tests.
-  - [ ] Open a draft PR from this plan and verify GitHub Actions, including the Pages browser and database gates.
+  - [x] Confirm branch, worktree and scope boundaries.
+  - [x] Trace the resource, thread and lifecycle reads that form a bulk page.
+- [ ] **Lot 1 — Coverage query and PostgreSQL proof**
+  - [x] Read shared coverage nodes once per lookup.
+  - [x] Cover cycles, depth, malformed parents, barriers and disposed nodes.
+  - [x] Add a CI comparison of both SQL versions on 120 threads with replies and edits in the CI comments lane.
+- [ ] **Lot 2 — Final validation**
+  - [ ] Run Cluster Mesh typecheck, lint and scoped source tests.
+  - [ ] Bump Cluster Mesh and synchronize its version references and lock metadata.
+  - [ ] Open a draft PR and read the PostgreSQL measurements in CI.
