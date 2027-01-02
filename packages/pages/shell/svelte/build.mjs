@@ -52,6 +52,11 @@ const { metafile } = await build({
               .replace(number, 'readerThreadNumber(threads.find(row => row.threadId === id))');
           }
         }
+        if (path.endsWith('/src/selection/Panel.svelte')) {
+          const heading = "$translate('Fil nº ','Thread ')+review.number(active.threadId)";
+          if (!source.includes(heading)) throw new Error('Recheck the Pages panel thread heading.');
+          source = source.replace(heading, `(review.number(active.threadId) ? ${heading} : $translate('Fil','Thread'))`);
+        }
         if (layer) {
           // Keep the published pin, reveal and collision handling. One thread
           // gets one slot, even when two readers selected the same element.
@@ -59,11 +64,18 @@ const { metafile } = await build({
             ['<script>import { tick, untrack }', `<script>import { groupReaderThreads } from ${threadNumbers};
 import { getContext } from "svelte";
 const pages = getContext("pages-panel");
+const formatPinAriaLabel = (pin) => numberedPinAriaLabel(pin.index === undefined
+  ? { ...pin, labels: { ...pin.labels, pinLabel: '{count}' } }
+  : pin);
 import { tick, untrack }`],
+            ['formatAnchorLabel, formatPinAriaLabel,', 'formatAnchorLabel, formatPinAriaLabel as numberedPinAriaLabel,'],
+            ['index: 0', 'index: pages.number(thread.threadId)'],
+            ['resolved.forEach((entry, idx) => {\n\t\tentry.index = idx + 1;\n\t});', ''],
             ['const key = thread.sectionKey ?? thread.threadId;', 'const key = thread.threadId;'],
             ['sectionKey: key,', 'sectionKey: first.thread.sectionKey,'],
             ['index: first.order + 1,', 'index: pages.number(first.thread.threadId),'],
             ['primaryIndex: first.order + 1,', 'primaryIndex: pages.number(first.thread.threadId),'],
+            ['index: threads.indexOf(surfaceThread) + 1,', 'index: pages.number(surfaceThread.threadId),'],
             ['layoutPinBox(first.box, totalComments, isCluster, frameSize, framePinSlot)', 'pages.pin(first.box, first.thread.threadId, frameSize)'],
             // Stack back up from the bottom instead of shifting onto the page.
             // The numbered discs are 32px tall, with a 4px active ring.

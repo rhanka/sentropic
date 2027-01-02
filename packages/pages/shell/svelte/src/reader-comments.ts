@@ -1,5 +1,5 @@
 import { encodePin, readPin, type ReviewAnchor } from '../../../core/src/review/anchor.ts';
-import type { CommentRevisionRecord } from '@sentropic/comments';
+import type { CommentRevisionRecord, ThreadStructureRevisionRecord } from '@sentropic/comments';
 export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor; threadRegisteredAt?: number } & ReaderOriginMetadata;
 export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnchor; draftKey?: string };
 
@@ -584,7 +584,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     if (prepared.releaseId !== releaseId || prepared.person !== context.person) return;
     const { content } = JSON.parse(body);
     let thread = threads.get(prepared.threadId);
-    if (prepared.kind === 'create') {
+    if (prepared.kind === 'create' && !thread) {
       const visual = JSON.parse(prepared.annotationBody).content.visualAnchors[0];
       thread = {
         threadId: prepared.threadId, annotationId: prepared.annotationId, sectionKey: visual.anchor.surfaceKey,
@@ -630,6 +630,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       provenance: { attribution: context.attribution },
     };
     const threadRecord = await post('/threads', envelope('thread', threadId, thread));
+    const registration = (threadRecord as Partial<ThreadStructureRevisionRecord>).provenance?.registration;
     const comment = {
       threadId, commentId, parentCommentId: null,
       structureRevision: { id: threadId, hash: String(threadRecord.hash ?? '') },
@@ -638,6 +639,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       provenance: { attribution: context.attribution },
     };
     return commit({threadId,annotationId,sectionKey:payload.sectionKey,releaseId:context.releaseId,rows:[],
+      registeredAt: registration?.registeredAt,
       annotationHash:comment.annotationPin.revisionHash,structureHash:comment.structureRevision.hash,
       reviewAnchor:payload.reviewAnchor},comment);
   }

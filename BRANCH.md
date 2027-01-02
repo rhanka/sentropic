@@ -37,6 +37,7 @@
 
 ## Feedback Loop
 - [x] Preserve creation order within each bulk page using the thread registration time after CI caught a swapped MCP pin.
+- [x] Compute chronological ranks across the completed listing and suppress numbers throughout partial loads and failures.
 
 ## AI Flaky tests
 - [x] Work covers deterministic comments fixtures.
@@ -54,7 +55,7 @@
   - [x] Return the authorized annotation alongside each thread head so resource cursors can be rendered independently.
   - [x] Reuse the existing assembler, keep available rows through a failed continuation, and reconcile confirmed writes.
   - [x] Cover delayed pages, partial failures, retry, and concurrent writes in `reader-comments-progressive.test.ts`.
-- [ ] **Lot 2 — Stable thread numbers**
+- [x] **Lot 2 — Stable thread numbers**
   - [x] Assign a number per thread for the reader view and use it in both the panel and pins.
   - [x] Add CI browser coverage for partial results and stable numbering after deleting the first message in `reader-comments-late.test.ts`.
 - [ ] **Lot 3 — Final validation**

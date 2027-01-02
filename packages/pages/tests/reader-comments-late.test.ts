@@ -282,27 +282,31 @@ test('bulk pages show threads before the next response, preserve them on failure
     const first = comments.records[0];
     if (index === 0) comments.records.push({ ...first, commentId: 'reply', body: { text: 'Later reply' },
       provenance: { attribution: ATTRIBUTION, registration: { principal: 'guest', registeredAt: 3 } } });
-    return { records: [thread], nextCursor: index === 0 ? 'page-two' : null,
+    const head = { ...thread, provenance: { registration: { registeredAt: index + 1 } } };
+    return { records: [head], nextCursor: index === 1 ? 'page-two' : null,
       threads: [{ threadId, annotation, comments, lifecycle: { closed: null, head: null, nextCursor: null } }] };
   };
-  await (await next('/bulk'))[0].answer(batch(0));
+  await (await next('/bulk'))[0].answer(batch(1));
   const [continuation] = await next('/bulk');
-  await open(1);
+  await open(2);
+  const unnumbered = page.getByRole('heading', { name: 'Fil', exact: true });
   const title = page.getByRole('heading', { name: 'Fil nº 1', exact: true });
   const loading = page.getByText('Chargement des commentaires en cours…');
-  await title.waitFor();
+  await unnumbered.waitFor();
   await loading.waitFor();
   await continuation.answer({}, 503);
   await (await next('/labels'))[0].answer({ reader: 'Reader' });
   const alert = page.getByText('Certains commentaires n’ont pas pu être chargés.');
   await alert.waitFor();
-  await title.waitFor();
+  await unnumbered.waitFor();
   await retry.click();
-  await (await next('/bulk'))[0].answer(batch(0));
   await (await next('/bulk'))[0].answer(batch(1));
+  await (await next('/bulk'))[0].answer(batch(0));
   await (await next('/labels'))[0].answer({ reader: 'Reader' });
   await alert.waitFor({ state: 'hidden' });
   await loading.waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: 'Fil nº 2', exact: true }).waitFor();
+  await open(1);
   await page.getByRole('button', { name: 'Supprimer le commentaire', exact: true }).click();
   await page.getByRole('button', { name: 'Valider', exact: true }).click();
   await page.getByText('Note 1', { exact: true }).waitFor({ state: 'detached' });

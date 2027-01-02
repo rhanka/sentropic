@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ATTRIBUTION, BODY_CODEC, pageResource } from '../server/comments/validate-d12.ts';
 import type { ReaderRow } from '../shell/svelte/src/reader-comments.ts';
-import { createReaderThreadNumbers, groupReaderThreads, readerThreadNumber } from '../shell/svelte/src/reader-thread-numbers.ts';
+import { groupReaderThreads, numberReaderComments, readerThreadNumber } from '../shell/svelte/src/reader-thread-numbers.ts';
 
 const ctx = { scope: { tenantId: 'tenant', workspaceId: 'workspace' }, pageId: 'page', releaseId: 'release' };
 const resource = pageResource(ctx);
@@ -20,6 +20,10 @@ const comment = (threadId: string, commentId: string, registeredAt: number, text
 const root = comment('one', 'first', 10);
 const reply = comment('one', 'reply', 30);
 const other = comment('two', 'other', 20);
+const newest = comment('three', 'newest', 40);
+
+const threadNumbers = (rows: ReaderRow[], complete: boolean) => groupReaderThreads(numberReaderComments(rows, complete))
+  .map(thread => [readerThreadNumber(thread), thread.comments.map(row => row.id)]);
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -30,7 +34,7 @@ function deferred<T>() {
 function bulk(threadId: string, records: ReturnType<typeof comment>[], nextCursor: string | null = null) {
   return {
     records: [{ kind: 'thread-structure-revision', threadId, annotationId: threadId, hash: threadId + ':thread',
-      provenance: { registration: { registeredAt: threadId === 'one' ? 1 : 2 } } }],
+      provenance: { registration: { registeredAt: ['one', 'two', 'three'].indexOf(threadId) + 1 } } }],
     nextCursor,
     threads: [{
       threadId,
@@ -57,7 +61,10 @@ test('the first bulk page is visible before the continuation and survives its fa
   });
   const client = reader();
   const snapshots: string[][] = [];
-  const progress = (rows: ReaderRow[]) => snapshots.push(rows.map(row => row.id));
+  const progress = (rows: ReaderRow[]) => {
+    snapshots.push(rows.map(row => row.id));
+    assert.ok(threadNumbers(rows, false).every(([number]) => number === undefined));
+  };
   let partial = false;
   const listing = client.list(undefined, undefined, () => { partial = true; }, progress);
   await requested.promise;
@@ -104,21 +111,21 @@ test('an older bulk continuation cannot overwrite pins for a confirmed write', a
   assert.deepEqual((await client.list()).map(row => [row.id, row.body]), [['first', 'Edited again']]);
 });
 
-test('a bulk page numbers threads by creation even when only a newer reply remains', async t => {
+test('chronological thread numbers survive out-of-order pages, deletion and reload after a new thread', async t => {
   let deleted = false;
+  let created = false;
   t.mock.method(globalThis, 'fetch', async (path: string) => {
-    if (!path.endsWith('/threads/bulk')) return Response.json({});
-    const first = bulk('one', deleted ? [reply] : [root, reply]);
-    const second = bulk('two', [other]);
-    return Response.json({ records: [...second.records, ...first.records],
-      threads: [...second.threads, ...first.threads], nextCursor: null });
+    if (path.endsWith('/threads/bulk')) return Response.json(created ? bulk('three', [newest], 'two') : bulk('two', [other], 'one'));
+    if (path.endsWith('?cursor=two')) return Response.json(bulk('two', [other], 'one'));
+    if (path.endsWith('?cursor=one')) return Response.json(bulk('one', deleted ? [reply] : [root, reply]));
+    assert.match(path, /\/labels\?/);
+    return Response.json({});
   });
   const client = reader();
-  const numbers = createReaderThreadNumbers();
-  const list = async (registry = numbers) => groupReaderThreads(registry.assign(await client.list()))
-    .map(thread => [readerThreadNumber(thread), thread.comments.map(row => row.id)]);
+  const list = async (instance = client) => threadNumbers(await instance.list(), true);
   assert.deepEqual(await list(), [[1, ['first', 'reply']], [2, ['other']]]);
   deleted = true;
   assert.deepEqual(await list(), [[1, ['reply']], [2, ['other']]]);
-  assert.deepEqual(await list(createReaderThreadNumbers()), [[1, ['reply']], [2, ['other']]]);
+  created = true;
+  assert.deepEqual(await list(reader()), [[1, ['reply']], [2, ['other']], [3, ['newest']]]);
 });
