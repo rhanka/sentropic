@@ -56,10 +56,11 @@
   - [x] Resolve exact, unique element references from the published HTML.
   - [x] Use the canonical audited write path and make retries safe.
   - [x] Register the scoped, bilingual MCP tool.
-- [ ] **Lot 2 — Documentation and tests**
+- [x] **Lot 2 — Documentation and tests**
   - [x] Document limits, target matching and replay in packages/pages/docs/mcp.md.
-  - [ ] Exercise refusals, replay and origin in comments-mcp-create.test.ts.
-  - [ ] Check the positioned pin in comments-mcp-create.test.ts with the Pages browser fixture.
+  - [x] Exercise refusals, replay and origin in comments-mcp-create.test.ts.
+  - [x] Exercise release changes and partial batch recovery in comments-mcp-create-retry.test.ts.
+  - [x] Check the positioned pin in comments-mcp-create.test.ts with the Pages browser fixture.
 - [ ] **Lot 3 — Final validation**
   - [ ] Run Pages typecheck, lint and PostgreSQL/browser tests with dedicated test environments.
   - [ ] Open the draft PR and verify its CI state.
