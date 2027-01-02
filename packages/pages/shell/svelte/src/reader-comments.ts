@@ -140,15 +140,16 @@ export interface ReaderComments {
   edit(commentId: string, body: string): Promise<ReaderRow | undefined>;
   /** Final deletion of one comment; the replies of its thread stay. */
   remove(commentId: string): Promise<void>;
-  setClosed(threadId: string, closed: boolean): Promise<void>;
+  setClosed(threadId: string, closed: boolean): Promise<boolean>;
   approve(commentId: string, revision: string, body: string): Promise<ReaderRow | undefined>;
   /** Stops or resumes the sending of the waiting comments to a session. */
   setFollowStopped(stopped: boolean): Promise<void>;
 }
 
-export async function fetchCommentsContext(pageId: string, releaseId: string, person?: string): Promise<CommentsContext> {
+export async function fetchCommentsContext(pageId: string, releaseId: string, person?: string, readerId?: string): Promise<CommentsContext> {
   const response = await fetch(`/api/comments/${encodeURIComponent(pageId)}/context`, {
-    credentials: 'same-origin', headers: { 'x-pages-release': releaseId, ...(person ? { 'x-pages-person': person } : {}) },
+    credentials: 'same-origin', headers: { 'x-pages-release': releaseId, ...(person ? { 'x-pages-person': person } : {}),
+      ...(readerId ? { 'x-pages-reader': readerId } : {}) },
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
@@ -167,7 +168,7 @@ export async function retryCommentRead<T>(read: () => Promise<T>, awaited: () =>
   }
 }
 
-export function openReaderComments(pageId: string, releaseId: string, context: CommentsContext,
+export function openReaderComments(pageId: string, releaseId: string, context: CommentsContext & { readerId?: () => string },
   keptDrafts: Map<string, object> = new Map(), timeoutMs = 20_000): ReaderComments {
   const mount = `/api/comments/${encodeURIComponent(pageId)}`;
   const releaseHeaders = { 'x-pages-release': releaseId, ...(context.person ? { 'x-pages-person': context.person } : {}) };
@@ -187,13 +188,15 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
 
   // A refused write is sent again as it was, with its idempotency key: the server records it once.
   async function request(path: string, body?: object): Promise<Response> {
+    const readerId = body === undefined ? undefined : context.readerId?.();
     const send = () => fetch(mount + path, {
       credentials: 'same-origin',
       // A silent connection drop must end the send (keeping its retry ids)
       // instead of locking the dialog until a reload loses the text.
       signal: AbortSignal.timeout(timeoutMs),
       method: body === undefined ? 'GET' : 'POST',
-      headers: { ...releaseHeaders, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { ...releaseHeaders, ...(body === undefined ? {} : { 'Content-Type': 'application/json',
+        ...(readerId ? { 'x-pages-reader': readerId } : {}) }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (body === undefined) return send();
@@ -578,7 +581,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     const thread = [...threads.values()].find(({ rows }) => rows.some((row) => row.commentId === commentId));
     const row = thread?.rows.find((entry) => entry.commentId === commentId);
     if (!meta || !thread || !row) throw new CommentsRequestError(404, 'not_found');
-    if (row.text === body) return;
+    if (row.text === body) return rowsFor([thread], new Map([[commentId, meta]]))[0];
     const saved = await post(`/${encodeURIComponent(commentId)}/revisions`, {
       scope: context.scope, decisionRef: '', expected: { kind: 'revision', revisionHash: meta.hash },
       // The same text on the same revision replays; another text is another command.
@@ -591,7 +594,8 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         provenance: { attribution: context.attribution },
       },
     });
-    return applyRevision(thread, meta, commentId, body, saved);
+    if (typeof saved?.hash !== 'string' || !saved.hash) return;
+    return applyRevision(threads.get(thread.threadId) ?? thread, meta, commentId, body, saved);
   }
 
   function applyRevision(thread: AssembledThread, meta: CommentMeta, commentId: string, body: string, saved: Record<string, unknown>) {
@@ -618,6 +622,12 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       scope: context.scope, objectKind: 'comment', objectId: commentId, action: 'tombstone', archiveKind: null,
       reason: null, decisionRef: '', idempotencyKey: `delete:${commentId}`, expected: CREATION,
     });
+    lastList++;
+    comments.delete(commentId);
+    for (const [id, thread] of threads) {
+      if (thread.rows.some((row) => row.commentId === commentId))
+        threads.set(id, { ...thread, rows: thread.rows.filter((row) => row.commentId !== commentId) });
+    }
   }
 
   // The site revision route records an unchanged AI revision as an approval.
@@ -652,7 +662,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     await post('/follow', { stopped });
   }
 
-  async function setClosed(threadId: string, closed: boolean): Promise<void> {
+  async function setClosed(threadId: string, closed: boolean): Promise<boolean> {
     const action = closed ? 'archive' : 'restore';
     const head = lifecycleHeads.get(threadId);
     const body = {
@@ -670,8 +680,11 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       expected: head ? { kind: 'revision', revisionHash: head } : CREATION,
     };
     const event = await post(`/threads/${encodeURIComponent(threadId)}/lifecycle`, body);
-    if (typeof event?.hash === 'string') lifecycleHeads.set(threadId, event.hash);
+    if (typeof event?.hash !== 'string' || !event.hash) return false;
+    lastList++;
+    lifecycleHeads.set(threadId, event.hash);
     closedThreads.set(threadId, closed);
+    return true;
   }
 
   const createDraft = (payload: ReaderPost) => payload.draftKey ? createRetryKey(payload.draftKey) : stableCreateDraft(payload);

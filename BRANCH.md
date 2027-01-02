@@ -1,7 +1,7 @@
 # Feature: Update Pages comments in place after confirmed writes
 
 ## Objective
-- [ ] Keep the current comment list after confirmed add, reply, edit, delete, close, and reopen actions.
+- [x] Keep the current comment list after confirmed add, reply, edit, delete, close, and reopen actions.
 - [ ] Refresh after external writes and reconcile uncertain outcomes.
 
 ## Scope / Guardrails
@@ -50,8 +50,8 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Create the worktree and check the branch with harness.
   - [x] Identify unconditional reloads and the page-wide write mark.
-- [ ] **Lot 1 — Apply confirmed writes locally**
-  - [ ] Apply edit, delete, and lifecycle changes and keep reconciliation for incomplete results.
+- [x] **Lot 1 — Apply confirmed writes locally**
+  - [x] Apply edit, delete, and lifecycle changes and keep reconciliation for incomplete results.
   - [x] Scope the poll mark to writes from outside the reader.
 - [ ] **Lot 2 — Regression coverage and draft PR**
   - [ ] Test local writes, missing confirmation, concurrent listing, and external writes in `reader-comments-late.test.ts`.
