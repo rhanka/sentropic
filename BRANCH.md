@@ -51,6 +51,7 @@
 
 ## Feedback Loop
 - [x] PostgreSQL and browser tests are CI-only for this branch due to local disk pressure.
+- [x] Defer aggregate bulk response budgeting to a separate capacity change. Per-query budgets remain in effect.
 
 ## AI Flaky tests
 - [x] No AI test exceptions requested.
@@ -80,4 +81,5 @@
   - [x] Check non-string coverage parents against the pre-change SQL in both read paths.
   - [x] Order batched SQL rows by the keys used by each paginated or positional reader.
   - [x] Finish authority checks and settle queued batch statements before returning a bulk page.
+  - [x] Withhold child data on final authority denial and abort ambient completion on later revocation.
   - [ ] Regenerate the Pages standalone lock after the registry release.

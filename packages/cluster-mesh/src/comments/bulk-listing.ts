@@ -73,13 +73,22 @@ export const executeCommentsBulkListing = async (
     return { thread, comments, lifecycle };
   });
   const threads = await Promise.all(reads);
+  let finalized = false;
   context.revalidate(async () => {
+    // The installed reader copies the page after the first pass. Any later
+    // refusal for a part that was returned must abort the enclosing transaction.
     await Promise.all(threads.map(async ({ thread, comments, lifecycle }) => {
-      await Promise.all([
-        Promise.all(comments?.checks.map((check) => check()) ?? []).catch(() => { thread.comments = null; }),
-        Promise.all(lifecycle?.checks.map((check) => check()) ?? []).catch(() => { thread.lifecycle = null; }),
-      ]);
+      const revalidate = async (part: 'comments' | 'lifecycle', checks: readonly (() => Promise<void>)[]) => {
+        if (thread[part] === null) return;
+        const results = await Promise.allSettled(checks.map((check) => check()));
+        const failure = results.find((result) => result.status === 'rejected');
+        if (!failure) return;
+        if (finalized) throw failure.reason;
+        thread[part] = null;
+      };
+      await Promise.all([revalidate('comments', comments?.checks ?? []), revalidate('lifecycle', lifecycle?.checks ?? [])]);
     }));
+    finalized = true;
   });
   return { ...listing, threads: threads.map(({ thread }) => thread) };
 };
