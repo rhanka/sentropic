@@ -22,6 +22,8 @@
   - `packages/auth-ui/package.json`
   - `apps/auth-idp/web/src/**`
   - `apps/auth-idp/web/package-lock.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
   - `apps/auth-idp/screen-smoke.ts`
   - `apps/auth-idp/smoke/auth-words-screens.ts`
   - `e2e/tests/**`
@@ -38,7 +40,7 @@
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
 - **Exception process**:
-  - [x] No scope exceptions.
+  - [x] BR01-EX1 — Align the selected Cluster Mesh fixture with the unpublished Auth UI patch for CI. Impact: fixture pins only. Rollback: revert the fixture changes with the Auth UI patch bump.
 
 ## Feedback Loop
 - [x] Pages selection labels are deferred to the owning branch.
