@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { userKeyFor } from '../server/adapters/s3.ts';
+import { THREADS_BULK_TAIL } from '../server/comments/bulk-read.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
@@ -24,14 +25,17 @@ test('confirmed writes stay in the reader and a write elsewhere refreshes it',
     const page = await openPagesBrowser(t, port, owner, { width: 1440, height: 900 }, 'fr');
     await page.clock.install();
     const isContext = (response: import('playwright-core').Response) => response.url().endsWith('/context');
-    let listings = 0;
-    page.on('request', (request) => { if (new URL(request.url()).pathname.endsWith('/by-resource')) listings++; });
+    const listings: string[] = [];
+    page.on('request', (request) => {
+      const tail = new URL(request.url()).pathname.match(/\/threads\/(?:bulk|by-resource)$/)?.[0];
+      if (tail) listings.push(tail);
+    });
     await page.goto(`${site}/p/${artifactId}`);
     const firstPoll = page.waitForResponse(isContext);
     await page.getByRole('button', { name: 'Commentaires, 0 fil ouvert' }).click();
     const initial = (await (await firstPoll).json()).writes;
     assert.equal(typeof initial, 'string');
-    assert.equal(listings, 1);
+    assert.deepEqual(listings, [THREADS_BULK_TAIL]);
     await page.frameLocator('.published-page').getByRole('heading').click();
     await page.locator('.review-draft textarea').fill('First text');
     await page.getByRole('button', { name: 'Publier', exact: true }).click();
@@ -60,11 +64,11 @@ test('confirmed writes stay in the reader and a write elsewhere refreshes it',
       return (await (await reply).json()).writes;
     };
     assert.equal(await poll(), initial, 'the reader’s own writes leave the poll mark unchanged');
-    assert.equal(listings, 1);
+    assert.deepEqual(listings, [THREADS_BULK_TAIL]);
     await elsewhere.create('External text');
     assert.notEqual(await poll(), initial);
     await page.getByRole('button', { name: 'Commentaires, 1 fil ouvert', exact: true }).waitFor();
-    assert.equal(listings, 2);
+    assert.deepEqual(listings, [THREADS_BULK_TAIL, THREADS_BULK_TAIL]);
   });
 
 test('a person edits and deletes their own comments: rights are checked on the server',
