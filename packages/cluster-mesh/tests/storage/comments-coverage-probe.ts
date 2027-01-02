@@ -31,6 +31,10 @@ export const fromCoverageCaller = <T>(name: string, run: () => T) => caller.run(
 const statementName = ({ text, values }: SqlStatement) => {
   if (text.startsWith('(SELECT ') && text.includes(' AS batch_slot'))
     return 'batch: ' + statementName({ text: text.slice(text.indexOf('FROM (') + 6), values });
+  if (text.includes('.map_get(root, key)') && Array.isArray(values[1])) {
+    const kinds = [...new Set(values[1].map((key: string) => JSON.parse(key)[0]))].sort();
+    return 'batch map_get ' + kinds.join(' + ');
+  }
   if (text.includes(' AS value') && text.includes('.map_get(') && typeof values[1] === 'string')
     return 'map_get ' + JSON.parse(values[1])[0];
   if (text.includes('set_config(')) return 'transaction settings';

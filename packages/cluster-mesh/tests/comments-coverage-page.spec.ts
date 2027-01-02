@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
+import { createCommentRevision, createLifecycleEvent, createThreadStructureRevision } from '@sentropic/comments';
 import { commentsImportDataEffects } from '../src/comments/import-effects.js';
 import { conformanceBody, conformanceProvenance, conformanceResource, conformanceTarget } from '../assets/storage/comments/oracle/conformance.mjs';
 import { coverageDepths, explainCoverage, fromCoverageCaller, watchCoveragePage } from './storage/comments-coverage-probe.js';
@@ -43,9 +43,10 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
   it('compares the same resource and thread reads with the original coverage SQL', async () => {
     const { fixture, scope, grant, module } = host;
     const resource = conformanceResource(scope, 'coverage-page');
+    let resourceCursor: string | null = null;
     // Match the Pages bulk endpoint's listing limit, child limits and waves of three.
     const read = () => module.withContext(grant, async () => {
-      const listing = await fromCoverageCaller('resource', () => module.services.listByResource({ scope, resource, page: { limit: 24, cursor: null } }));
+      const listing = await fromCoverageCaller('resource', () => module.services.listByResource({ scope, resource, page: { limit: 24, cursor: resourceCursor } }));
       const ids = listing.records.flatMap((r) => r.kind === 'thread-structure-revision' ? [r.threadId] : []);
       const threads = [];
       for (let i = 0; i < ids.length; i += 3) {
@@ -64,7 +65,7 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
 
     const measure = watchCoveragePage(fixture.options.driver, fixture.name);
     const readBulk = async () => module.withContext(grant, async () => {
-      const { threads, ...listing } = await module.services.bulkListing({ scope, resource, page: { limit: 24, cursor: null } });
+      const { threads, ...listing } = await module.services.bulkListing({ scope, resource, page: { limit: 24, cursor: resourceCursor } });
       return { listing, threads };
     });
     const old = await measure(true, true, read);
@@ -109,5 +110,35 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
     console.log('COMMENTS_PAGE_BATCH', JSON.stringify({ pageMs, before: totals(updated), after: totals(bulk) }));
     expect(bulk.sql).toBeLessThan(100);
     expect(bulk.mapGet).toBeLessThan(updated.mapGet);
+    resourceCursor = updated.page.listing.nextCursor;
+    expect(await readBulk()).toEqual(await read());
+  });
+  it('keeps shared state and withholds a personal lifecycle event from another principal', async () => {
+    const { scope, grant, module, capacity } = host;
+    const resource = conformanceResource(scope, 'coverage-page');
+    await module.withContext(grant, async () => {
+      const page = { limit: 24, cursor: null };
+      const initial = await module.services.bulkListing({ scope, resource, page });
+      const threadId = initial.threads[0]!.threadId;
+      const input = { scope, objectKind: 'thread' as const, objectId: threadId, action: 'archive' as const,
+        reason: null, actor: { principal: 'other-user' } };
+      const shared = createLifecycleEvent([], { ...input, archiveKind: 'shared' }, capacity);
+      await module.store.appendLifecycleEvent(scope, 'thread', threadId, shared, { kind: 'creation', aggregateVersion: 0 });
+      const closed = await module.services.bulkListing({ scope, resource, page });
+      expect(closed.states[0]?.archived).toBe(true);
+      expect(closed.threads[0]?.lifecycle?.records).toEqual([shared]);
+      const personal = createLifecycleEvent([shared], { ...input, archiveKind: 'personal' }, capacity);
+      await module.store.appendLifecycleEvent(scope, 'thread', threadId, personal, { kind: 'revision', revisionHash: shared.hash });
+      const hidden = await module.services.bulkListing({ scope, resource, page });
+      expect(hidden.states[0]?.archived).toBe(true);
+      expect(hidden.threads[0]?.lifecycle).toBeNull();
+      expect(hidden.threads[0]?.comments).toEqual(closed.threads[0]?.comments);
+      host.authority.allowed = false;
+      try {
+        await expect(module.services.bulkListing({ scope, resource, page })).rejects.toMatchObject({ code: 'denied' });
+      } finally {
+        host.authority.allowed = true;
+      }
+    });
   });
 });

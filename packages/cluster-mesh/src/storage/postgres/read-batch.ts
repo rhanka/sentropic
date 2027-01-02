@@ -48,6 +48,16 @@ export class PgReadBatch implements PgSession {
         group[0]!.resolve(await this.session.execute({ text, values: group[0]!.values }));
         return;
       }
+      const mapGet = /^SELECT ("[A-Za-z_][A-Za-z_0-9]*"\.map_get)\(\$1::bigint, \$2\) AS value$/.exec(text);
+      if (mapGet) {
+        const result = await this.session.execute({
+          text: `SELECT ${mapGet[1]}(root, key) AS value
+            FROM unnest($1::bigint[], $2::text[]) WITH ORDINALITY AS keys(root, key, ord) ORDER BY ord`,
+          values: [group.map((read) => read.values[0]!), group.map((read) => read.values[1]!)],
+        });
+        group.forEach((read, index) => read.resolve({ rows: [result.rows[index]!] }));
+        return;
+      }
       // Shape and identifiers come from the installed reader. All runtime values
       // stay bound, and the outer order preserves each subquery's cursor order.
       const values: SqlValue[] = [];

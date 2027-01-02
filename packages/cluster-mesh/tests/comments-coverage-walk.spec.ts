@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { availableChains } from '../src/comments/listing-page.js';
+import { PgReadBatch } from '../src/storage/postgres/read-batch.js';
 import { pgJsonBytes, pgMapKey } from '../src/storage/postgres/roots.js';
 import { decodePgText } from '../src/storage/postgres/codec.js';
 import { commentsHost } from './storage/comments-host.js';
@@ -34,6 +35,9 @@ describe.skipIf(!pgEnabled)('listing coverage graph', () => {
         ]);
         const chains = ['n128', 'n127', 'n5', 'n5', 'cycle-a', 'ambiguous', 'null-parent',
           'barrier-child', 'disposed-child', 'free'];
+        const batch = new PgReadBatch(session);
+        expect(await availableChains({ layout, session: batch, currentRoot: retained }, chains))
+          .toEqual(new Set(['n127', 'n5', 'barrier-child', 'disposed-child', 'free']));
         expect(await availableChains({ layout, session, currentRoot: retained }, chains))
           .toEqual(new Set(['n127', 'n5', 'barrier-child', 'disposed-child', 'free']));
         const current = await write(retained, [
@@ -41,6 +45,8 @@ describe.skipIf(!pgEnabled)('listing coverage graph', () => {
           [pgMapKey('disposed', 'disposed-parent'), pgJsonBytes(true)],
         ]);
         // The IDs still describe rows from the retained snapshot.
+        expect(await availableChains({ layout, session: batch, currentRoot: current }, chains))
+          .toEqual(new Set(['n127', 'n5', 'free']));
         expect(await availableChains({ layout, session, currentRoot: current }, chains))
           .toEqual(new Set(['n127', 'n5', 'free']));
       });
