@@ -46,6 +46,7 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the isolated branch and scope with Harness.
 - [ ] **Lot 1 — Bounded bulk transport**
+  - [x] Serve paged bulk reads through the existing Pages read authority and gate.
   - [ ] Compare bulk and individual thread results and verify the page/account boundary in `comments-listings.test.ts`.
 - [ ] **Lot 2 — Reader and partial failures**
   - [ ] Verify the 100-thread request count and pagination with `comments-bulk-read.test.ts`.
