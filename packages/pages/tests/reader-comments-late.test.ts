@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 import { chromium, type Page, type Route } from 'playwright-core';
 import { AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION } from '../core/src/review/origin.ts';
-import { pageResource } from '../server/comments/validate-d12.ts';
+import { ATTRIBUTION, BODY_CODEC, pageResource } from '../server/comments/validate-d12.ts';
 import { serveReader } from './fixtures/any-page/reader.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 
@@ -102,7 +102,7 @@ async function openHeld(t: TestContext, hold = true) {
     await page.getByRole('button', { name: /^Commentaires/ }).click();
     await page.locator('button.summary').filter({ hasText: `Note ${n}` }).click();
   };
-  return { page, store, state, next, ignored, open, add: (n: number) => { ids.push(entry(n)); },
+  return { page, store, state, next, ignored, open, usual, ids, add: (n: number) => { ids.push(entry(n)); },
     retry: page.getByRole('button', { name: 'Réessayer', exact: true }),
     resolve: async (n: number) => { await open(n); await page.getByRole('button', { name: 'Résoudre', exact: true }).click(); },
     reload: () => page.reload({ waitUntil: 'domcontentloaded' }),
@@ -264,6 +264,31 @@ test('a real failure shows at once', limits, async (t) => {
   const { shown, listing } = await openListing(t);
   await listing.answer({ code: 'denied' }, 403);
   await shown();
+});
+
+test('a partial bulk read shows the available thread and can be retried', limits, async (t) => {
+  const { page, store, reload, next, usual, ids, retry, open } = await openHeld(t);
+  await reload();
+  await (await next('/context'))[0].answer({
+    ...store.ctx, resource: pageResource(store.ctx), bodyCodec: BODY_CODEC, attribution: ATTRIBUTION,
+    canComment: true, lifecycle: true, bulkRead: true,
+  });
+  const batch = (partial: boolean) => ({ ...usual('/by-resource'),
+    threads: ids.map(({ threadId }, index) => ({ threadId,
+      comments: partial && index === 1 ? null : usual(`/${threadId}/comments`),
+      lifecycle: { closed: null, head: null, nextCursor: null },
+    })) });
+  await (await next('/bulk'))[0].answer(batch(true));
+  await (await next('/labels'))[0].answer({ reader: 'Reader' });
+  const alert = page.getByText('Certains commentaires n’ont pas pu être chargés.');
+  await alert.waitFor();
+  await open(1);
+  assert.equal(await page.locator('button.summary').filter({ hasText: 'Note 2' }).count(), 0);
+  await retry.click();
+  await (await next('/bulk'))[0].answer(batch(false));
+  await (await next('/labels'))[0].answer({ reader: 'Reader' });
+  await alert.waitFor({ state: 'hidden' });
+  await open(2);
 });
 
 test('a new listing has its whole time, and the answers of an older one do not give it more', limits, async (t) => {

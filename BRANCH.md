@@ -40,7 +40,7 @@
 - [x] **Mono-branch**
 
 ## UAT Management (in orchestration context)
-- [ ] Confirm that the reader shows the available rows and offers a retry that restores missing rows.
+- [x] Confirm that the reader shows the available rows and offers a retry that restores missing rows.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -52,7 +52,7 @@
 - [ ] **Lot 2 — Reader and partial failures**
   - [x] Read bulk pages with legacy compatibility and show an inline retry for partial results.
   - [x] Verify the 100-thread request count and pagination with `comments-bulk-read.test.ts`.
-  - [ ] Exercise partial failure and retry in `reader-comments-late.test.ts`.
+  - [x] Exercise partial failure and retry in `reader-comments-late.test.ts`.
 - [ ] **Lot 3 — Final validation**
   - [ ] Run Pages typecheck, lint, and Pages tests including PostgreSQL coverage.
   - [ ] Open the draft PR and record CI status.
