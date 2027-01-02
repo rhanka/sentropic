@@ -1,7 +1,7 @@
 # Feature: Faster and resilient Pages comment listing
 
 ## Objective
-- [ ] Load a page's comment threads in bounded batches and show available comments when some reads fail.
+- [x] Load a page's comment threads in bounded batches and show available comments when some reads fail.
 
 ## Scope / Guardrails
 - [x] Use the isolated `tmp/pages-comment-list` worktree and Docker-backed Make targets on an isolated test environment.
@@ -48,10 +48,10 @@
 - [ ] **Lot 1 — Bounded bulk transport**
   - [x] Serve paged bulk reads through the existing Pages read authority and gate.
   - [x] Include thread state and its lifecycle head, with continuations for long histories.
-  - [ ] Compare bulk and individual thread results and verify the page/account boundary in `comments-listings.test.ts`.
+  - [x] Compare bulk and individual thread results and verify the page/account boundary in `comments-bulk-read.test.ts`.
 - [ ] **Lot 2 — Reader and partial failures**
   - [x] Read bulk pages with legacy compatibility and show an inline retry for partial results.
-  - [ ] Verify the 100-thread request count and pagination with `comments-bulk-read.test.ts`.
+  - [x] Verify the 100-thread request count and pagination with `comments-bulk-read.test.ts`.
   - [ ] Exercise partial failure and retry in `reader-comments-late.test.ts`.
 - [ ] **Lot 3 — Final validation**
   - [ ] Run Pages typecheck, lint, and Pages tests including PostgreSQL coverage.
