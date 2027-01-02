@@ -81,7 +81,7 @@ export const executeCommentsBulkListing = async (
       const revalidate = async (part: 'comments' | 'lifecycle', checks: readonly (() => Promise<void>)[]) => {
         if (thread[part] === null) return;
         const results = await Promise.allSettled(checks.map((check) => check()));
-        const failure = results.find((result) => result.status === 'rejected');
+        const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
         if (!failure) return;
         if (finalized) throw failure.reason;
         thread[part] = null;
