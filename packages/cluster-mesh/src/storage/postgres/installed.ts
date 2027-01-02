@@ -127,6 +127,7 @@ export const createPgInstalledContext = async (
   });
   return {
     context,
+    close: () => { closed = true; },
     finish: async () => {
       try {
         live();
@@ -161,9 +162,14 @@ export const runPgInstalled = async (
       const scope = await createPgInstalledContext(core, grant, tx, true, batch);
       const check = () => core.check(tx.session, grant, 'read');
       tx.revalidators.add(check);
-      const result = await definition.execute(input, scope.context);
-      batch?.assertSucceeded();
-      await scope.finish();
+      let result: unknown;
+      try {
+        result = await definition.execute(input, scope.context);
+        await scope.finish();
+      } finally {
+        scope.close();
+        if (batch) await batch.close();
+      }
       await check();
       return ownPgValue(result);
     };

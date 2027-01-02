@@ -131,7 +131,7 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
       return { thread, entries };
     });
     for (const { thread, entries } of comments)
-      await bound.commitAtomic(commentsImportDataEffects([thread, ...entries.toReversed()]));
+      await bound.commitAtomic(commentsImportDataEffects([thread, ...[...entries].reverse()]));
     await module.withContext(grant, async () => {
       const bulk = await module.services.bulkListing({ scope, resource, page: { limit: 24, cursor: null } });
       expect(bulk.threads.map(({ threadId }) => threadId)).toEqual(threadIds);
@@ -146,6 +146,31 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
         expect(second?.nextCursor).toBeNull();
       }
     });
+  });
+  it('rejects the whole page when a batched child statement aborts the transaction', async () => {
+    const { fixture, scope, grant, module } = host;
+    const resource = conformanceResource(scope, 'coverage-page');
+    const driver = fixture.options.driver;
+    const transaction = driver.transaction.bind(driver);
+    let failed = false;
+    driver.transaction = (options, run) => transaction(options, (session) => run({
+      execute(statement) {
+        if (!failed && statement.text.includes('AS batch_slot') && statement.text.includes('WITH heads AS')) {
+          failed = true;
+          return session.execute({ text: 'SELECT 1 / 0', values: [] });
+        }
+        return session.execute(statement);
+      },
+    }));
+    try {
+      await module.withContext(grant, async () => {
+        await expect(module.services.bulkListing({ scope, resource, page: { limit: 24, cursor: null } }))
+          .rejects.toMatchObject({ code: 'unavailable', sqlState: '22012' });
+        expect(failed).toBe(true);
+      });
+    } finally {
+      driver.transaction = transaction;
+    }
   });
   it('keeps shared state and withholds a personal lifecycle event from another principal', async () => {
     const { scope, grant, module, capacity } = host;

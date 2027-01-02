@@ -1,3 +1,4 @@
+import { StorageInvalidCommandError } from '../errors.js';
 import type { PgSession, SqlResult, SqlStatement, SqlValue } from './protocol.js';
 
 interface PendingRead {
@@ -10,7 +11,9 @@ interface PendingRead {
 export class PgReadBatch implements PgSession {
   readonly #reads = new Map<string, Map<string, Promise<SqlResult>>>();
   readonly #pending = new Map<string, PendingRead[]>();
+  readonly #flushes = new Set<Promise<void>>();
   #failure?: { error: unknown };
+  #closed = false;
 
   constructor(private readonly session: PgSession) {}
 
@@ -26,6 +29,7 @@ export class PgReadBatch implements PgSession {
   }
 
   execute({ text, values }: SqlStatement, orderBy = ''): Promise<SqlResult> {
+    if (this.#closed) return Promise.reject(new StorageInvalidCommandError('installed read batch is closed'));
     const shape = orderBy ? JSON.stringify([text, orderBy]) : text;
     let memo = this.#reads.get(shape);
     if (!memo) this.#reads.set(shape, memo = new Map());
@@ -37,10 +41,14 @@ export class PgReadBatch implements PgSession {
       if (!pending) {
         this.#pending.set(shape, pending = []);
         const group = pending;
-        setImmediate(() => {
-          this.#pending.delete(shape);
-          void this.#flush(text, group, orderBy);
+        const flush = new Promise<void>((done) => {
+          setImmediate(() => {
+            this.#pending.delete(shape);
+            void this.#flush(text, group, orderBy).then(done);
+          });
         });
+        this.#flushes.add(flush);
+        void flush.then(() => { this.#flushes.delete(flush); });
       }
       pending.push({ values, resolve, reject });
     });
@@ -50,7 +58,9 @@ export class PgReadBatch implements PgSession {
 
   // PostgreSQL aborts the transaction on a statement failure. A child handling
   // its own access or decoding error must never hide a failed SQL statement.
-  assertSucceeded() {
+  async close() {
+    this.#closed = true;
+    await Promise.all(this.#flushes);
     if (this.#failure) throw this.#failure.error;
   }
 

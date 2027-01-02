@@ -79,4 +79,5 @@
   - [x] Prepare the Pages integration and qualify it against the candidate archive.
   - [x] Check non-string coverage parents against the pre-change SQL in both read paths.
   - [x] Order batched SQL rows by the keys used by each paginated or positional reader.
+  - [x] Finish authority checks and settle queued batch statements before returning a bulk page.
   - [ ] Regenerate the Pages standalone lock after the registry release.
