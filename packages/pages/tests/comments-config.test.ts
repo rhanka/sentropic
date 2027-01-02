@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
+import { THREADS_BULK_TAIL } from '../server/comments/bulk-read.ts';
 import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
 import { ATTRIBUTION, BODY_CODEC } from '../server/comments/validate-d12.ts';
 import { createCommentsPgDriver } from '../server/comments/driver.ts';
@@ -119,11 +120,14 @@ test('CP2b issues scoped daily grants and frozen v0 rollback retains authorized 
     PAGES_V0_COMMENTS_DATABASE_URL: commentsUrl.href, PAGES_ARTIFACTS: 'off',
   }, { idp, storage });
   await startupAttempt;
-  assert.equal(JSON.parse((await rollback(mount + '/context', { headers: viewerHeaders })).body).canComment, false);
+  const rollbackContext = JSON.parse((await rollback(mount + '/context', { headers: viewerHeaders })).body);
+  assert.equal(rollbackContext.canComment, false);
+  assert.equal(Object.hasOwn(rollbackContext, 'bulkRead'), false);
   assert.deepEqual(JSON.parse((await rollback(labels, { headers: viewerHeaders })).body),
     { [principal]: 'Page Owner', [viewer]: 'Page Viewer' });
   assert.equal((await rollback(mount + head, { headers: viewerHeaders })).status, 503);
   databaseUp = true;
+  assert.equal((await rollback(mount + THREADS_BULK_TAIL, { headers: viewerHeaders })).status, 404);
   assert.deepEqual(await rollback(mount + head, { headers: viewerHeaders }).then(({ status, body }) => [status, body]),
     await read(mount + head).then(({ status, body }) => [status, body]));
   assert.equal((await rollback(mount + head, { headers: { Cookie: otherCookie } })).status, 404);

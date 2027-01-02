@@ -45,6 +45,7 @@
   const outbox = createCommentOutbox({
     kept,
     onChange: (next) => { outboxState = next; },
+    readerId: (record) => readerView?.outboxReaderId(record),
     onSent: (record, receipt) => { readerView?.showSentComment(record, receipt); },
     onPersonMismatch: () => { void resyncAccount(); },
   });

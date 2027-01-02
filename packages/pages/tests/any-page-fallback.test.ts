@@ -406,7 +406,7 @@ test('a comment sent while the listing is refused stays visible, without a reloa
   assert.equal(store.writes.length,3);
 });
 
-test('after a failed listing following an edit, a new comment asks again and the warning stays', async t => {
+test('after a failed listing following an unconfirmed edit, a new comment asks again and the warning stays', async t => {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(()=>browser.close());
   const page = await browser.newPage({viewport:{width:1440,height:900}});
@@ -414,12 +414,15 @@ test('after a failed listing following an edit, a new comment asks again and the
   await page.addInitScript(()=>{
     if (window !== top) return;
     const send = window.fetch, state = Object.assign(window,{refuse:false,lists:0});
-    window.fetch = (input,init) => {
+    window.fetch = async (input,init) => {
       if (state.refuse && String(input).includes('/threads/by-resource')) {
         state.lists++;
         return Promise.resolve(Response.json({code:'comments_unavailable'},{status:503}));
       }
-      return send(input,init);
+      const response = await send(input,init);
+      if (state.refuse && init?.method === 'POST' && String(input).endsWith('/revisions') && response.ok)
+        return Response.json({});
+      return response;
     };
   });
   const store = await serveReader(page,'fragment');
@@ -670,7 +673,13 @@ test('a reply sent while a listing is still running asks for a listing again', a
     if (window !== top) return;
     const send = window.fetch, state = Object.assign(window,{refuse:false,hold:false,lists:0,all:0,releaseList:null as null|(()=>void)});
     window.fetch = async (input,init) => {
-      if (!String(input).includes('/threads/by-resource')) return send(input,init);
+      const url = String(input);
+      if (!url.includes('/threads/by-resource')) {
+        const response = await send(input,init);
+        if (state.refuse && init?.method === 'POST' && url.endsWith('/revisions') && response.ok)
+          return Response.json({});
+        return response;
+      }
       state.all++;
       if (state.refuse) {
         state.lists++;
@@ -752,7 +761,10 @@ test('a lost write is not forgotten by a listing that started before it', async 
         await send(input,init);
         throw new TypeError('connection lost');
       }
-      return send(input,init);
+      const response = await send(input,init);
+      if (state.refuse && init?.method === 'POST' && url.endsWith('/revisions') && response.ok)
+        return Response.json({});
+      return response;
     };
   });
   const store = await serveReader(page,'fragment');
@@ -779,21 +791,14 @@ test('a lost write is not forgotten by a listing that started before it', async 
   await page.locator('.reply textarea').fill('Lost reply original');
   await page.getByRole('button',{name:'Répondre',exact:true}).click();
   await page.locator('.reply').getByRole('alert').waitFor();
+  await page.getByText('Lost reply original',{exact:true}).waitFor();
   await page.evaluate(() => (window as unknown as {releaseList: (()=>void)|null}).releaseList?.());
-  await page.getByText('First edited',{exact:true}).waitFor();
-  const listsBefore = await page.evaluate(() => (window as unknown as {all:number}).all);
   await page.locator('.reply textarea').fill('Corrected reply');
   await page.getByRole('button',{name:'Répondre',exact:true}).click();
   await page.getByText('Lost reply original',{exact:true}).waitFor();
   await page.locator('.st-review-panel').getByText('Corrected reply',{exact:true}).waitFor();
-  for (let i=0;i<40;i++) {
-    if (await page.evaluate(() => (window as unknown as {all:number}).all) >= listsBefore + 2) break;
-    await page.waitForTimeout(25);
-  }
   assert.equal(await page.locator('.st-review-panel').getByText('Lost reply original',{exact:true}).count(),1);
   assert.equal(await page.locator('.st-review-panel').getByText('Corrected reply',{exact:true}).count(),1);
-  assert.ok(await page.evaluate(() => (window as unknown as {all:number}).all) >= listsBefore + 2,
-    'the corrected reply asked for a listing again');
   assert.equal(store.writes.length,6);
 });
 

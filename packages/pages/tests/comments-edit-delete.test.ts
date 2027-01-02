@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { userKeyFor } from '../server/adapters/s3.ts';
+import { THREADS_BULK_TAIL } from '../server/comments/bulk-read.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
@@ -12,6 +13,63 @@ import { publishAndRead, readPublishedPage, site, testHtml } from './fixtures/v0
 const databaseUrl = process.env.DATABASE_URL;
 const expectedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
 const answer = ({ status, body }: { status: number; body: string }) => [status, status === 200 ? 'ok' : JSON.parse(body).code];
+
+test('confirmed writes stay in the reader and a write elsewhere refreshes it',
+  { skip: !databaseUrl && 'Run test-pages-db', timeout: 90_000 }, async (t) => {
+    const { call, sign, port } = await startReaderStack(t, 'pages_comment_inplace');
+    const owner = await sign('owner');
+    const html = '<!doctype html><h1 data-anchor-id="heading">Published page</h1>';
+    const { artifactId } = await publishAndRead(call, owner, html,
+      html.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>'));
+    const elsewhere = await commentsClient(call, owner, artifactId);
+    const page = await openPagesBrowser(t, port, owner, { width: 1440, height: 900 }, 'fr');
+    await page.clock.install();
+    const isContext = (response: import('playwright-core').Response) => response.url().endsWith('/context');
+    const listings: string[] = [];
+    page.on('request', (request) => {
+      const tail = new URL(request.url()).pathname.match(/\/threads\/(?:bulk|by-resource)$/)?.[0];
+      if (tail) listings.push(tail);
+    });
+    await page.goto(`${site}/p/${artifactId}`);
+    const firstPoll = page.waitForResponse(isContext);
+    await page.getByRole('button', { name: 'Commentaires, 0 fil ouvert' }).click();
+    const initial = (await (await firstPoll).json()).writes;
+    assert.equal(typeof initial, 'string');
+    assert.deepEqual(listings, [THREADS_BULK_TAIL]);
+    await page.frameLocator('.published-page').getByRole('heading').click();
+    await page.locator('.review-draft textarea').fill('First text');
+    await page.getByRole('button', { name: 'Publier', exact: true }).click();
+    const summary = (text: string) => page.locator('button.summary').filter({ hasText: text });
+    await summary('First text').click();
+    await page.locator('.reply textarea').fill('A reply');
+    await page.getByRole('button', { name: 'Répondre', exact: true }).click();
+    await page.getByText('A reply', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Modifier le commentaire' }).first().click();
+    await page.getByRole('textbox', { name: 'Modifier le commentaire' }).fill('Edited text');
+    await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    const item = page.locator('[data-comment-id]').filter({ hasText: 'Edited text' });
+    await item.getByText('Edited text', { exact: true }).waitFor();
+    await item.getByRole('button', { name: 'Supprimer le commentaire' }).click();
+    await page.getByRole('dialog', { name: 'Supprimer ce message ?' }).getByRole('button', { name: 'Valider' }).click();
+    await item.waitFor({ state: 'detached' });
+    const closeReceipt = page.waitForResponse((response) => response.request().method() === 'POST' &&
+      /\/threads\/[^/]+\/lifecycle$/.test(response.url()));
+    await page.getByRole('button', { name: 'Résoudre', exact: true }).click();
+    const closed = await closeReceipt;
+    assert.equal(closed.status(), 200, await closed.text());
+    await page.getByRole('button', { name: 'Commentaires, 0 fil ouvert', exact: true }).waitFor();
+    const poll = async () => {
+      const reply = page.waitForResponse(isContext);
+      await page.clock.fastForward(15_000);
+      return (await (await reply).json()).writes;
+    };
+    assert.equal(await poll(), initial, 'the reader’s own writes leave the poll mark unchanged');
+    assert.deepEqual(listings, [THREADS_BULK_TAIL]);
+    await elsewhere.create('External text');
+    assert.notEqual(await poll(), initial);
+    await page.getByRole('button', { name: 'Commentaires, 1 fil ouvert', exact: true }).waitFor();
+    assert.deepEqual(listings, [THREADS_BULK_TAIL, THREADS_BULK_TAIL]);
+  });
 
 test('a person edits and deletes their own comments: rights are checked on the server',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {

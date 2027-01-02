@@ -8,6 +8,7 @@ import type { CapacityDescriptor } from '@sentropic/comments';
 import { COMMENTS_LAYOUT, applyCommentsMigrations, commentsHostHistory } from './migrate.ts';
 import { createCommentsPgDriver } from './driver.ts';
 import type { ListingPage, ListingReader } from './assemble.ts';
+import { BULK_RESOURCE_LIMIT, THREADS_BULK_TAIL, bulkCommentsPage, projectLifecycle } from './bulk-read.ts';
 import { EXPORT_FORMATS, commentsJson, commentsMarkdown, hasHiddenChars, type ExportFormat } from './export.ts';
 import { CommentsReadError, createReadBudget } from './read-budget.ts';
 import { commentPages } from './read.ts';
@@ -19,6 +20,7 @@ import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx 
 import { createKeyMutex } from '@sentropic/artifacts/server/ports';
 import { monotonicClock, type PageWrites } from './page-writes.ts';
 import type { FollowDisplay } from '../v1/follow-service.ts';
+import { createArtifactThreads, createCommentAdmission, type ArtifactCreateCommand, type ArtifactCreateResult } from './artifact-create.ts';
 import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, originOf, sameCommentText } from '../../core/src/review/origin.ts';
 
 export const personMark = (principal: string) =>
@@ -121,6 +123,8 @@ type CommentsAuthority<Actor> = {
   openTrusted?(actor: Actor, pageId: string, write?: boolean): Promise<CommentsPage | null>;
   /** Page context of a stored account with no sign-in at all (the follow reading). Reads only. */
   openAsPrincipal?(principal: string, pageId: string): Promise<CommentsPage | null>;
+  readCommentHtml?(pageId: string, releaseId: string, principal: string, signal?: AbortSignal): Promise<string | undefined>;
+  currentCommentRelease?(actor: Actor, pageId: string): Promise<string | undefined>;
 };
 
 /** One visible comment as the publisher read path reports it. */
@@ -235,6 +239,7 @@ export interface PagesComments<Actor> {
   readonly listArtifactCommentsAsPrincipal: (principal: string, pageId: string, signal?: AbortSignal) => Promise<ArtifactCommentsRead | null>;
   /** Answer, close or reopen a thread as the owner of the page. null = no access. */
   readonly writeArtifactThread: (actor: Actor, pageId: string, command: ArtifactThreadCommand) => Promise<ArtifactThreadResult | null>;
+  readonly createArtifactComments?: (actor: Actor, pageId: string, command: ArtifactCreateCommand, signal?: AbortSignal) => Promise<ArtifactCreateResult>;
   readonly close: () => Promise<void>;
 }
 
@@ -332,6 +337,7 @@ export function openPagesComments<Actor>(
   const readGate = createReadGate();
   // All comment writes of a page pass one after the other, from a browser or an AI.
   const writeQueue = createKeyMutex();
+  const admitCreate = createCommentAdmission(() => clock.now());
   function open() {
     return opened ??= initialize().catch((error) => {
       opened = undefined;
@@ -343,7 +349,7 @@ export function openPagesComments<Actor>(
   // `/context` and `/labels` answer without it and are never gated; writes and the export return above.
   const storeTail = (tail: string) => tail === '/threads/by-resource' || threadCommentsTail.test(tail) ||
     readPath.test(tail) || lifecyclePath.test(tail);
-  return { enabled: true, get opened() { return open(); }, close, listArtifactComments, listArtifactCommentsAsPrincipal, writeArtifactThread, route: async (request, actor) => {
+  return { enabled: true, get opened() { return open(); }, close, listArtifactComments, listArtifactCommentsAsPrincipal, writeArtifactThread, createArtifactComments, route: async (request, actor) => {
     if (actor === null) return Response.json({ code: 'unauthorized' }, { status: 401 });
     const [, pageId, tail = '/'] = mountPath.exec(request.path) ?? [];
     if (!pageId) return commentsMissing();
@@ -408,6 +414,7 @@ export function openPagesComments<Actor>(
     return page.withContext(() => readAll(page.principal, client, (signal) => readComments(page, authority, signal)));
   }
 
+  // Creation and replies both write under the same page grant and audit path.
   async function writeArtifactThread(actor: Actor, pageId: string, command: ArtifactThreadCommand): Promise<ArtifactThreadResult | null> {
     if (readOnly) throw new Error('pages_read_only');
     const page = await authority?.openTrusted?.(actor, pageId, true);
@@ -481,6 +488,39 @@ export function openPagesComments<Actor>(
     }));
   }
 
+  async function createArtifactComments(actor: Actor, pageId: string, command: ArtifactCreateCommand, signal?: AbortSignal): Promise<ArtifactCreateResult> {
+    if (readOnly) throw new Error('pages_read_only');
+    const page = await authority?.openTrusted?.(actor, pageId, true);
+    if (!page || !authority?.currentCommentRelease) return { ok: false, code: 'not_found' };
+    return admitCreate(page.principal, () => writeQueue.runSerialized(pageId, () => page.withContext(async () => {
+      signal?.throwIfAborted();
+      const { withGrant, pinReader } = storeOf(page);
+      return createArtifactThreads(page, command, {
+        async firstAnnotation(id) {
+          const record = await pinReader.readAnnotationHead(id).catch((error: { code?: string }) => {
+            if (error.code === 'denied' || error.code === 'not-found') return null;
+            throw error;
+          });
+          const visual = record?.visualAnchors[0];
+          if (record && visual?.anchor.kind === 'ui' && isDeepStrictEqual(record.primary.resource, page.resource))
+            return { releaseId: visual.anchor.renderVersion, digest: visual.frame.digest };
+        },
+        html: async (releaseId) => authority.readCommentHtml?.(pageId, releaseId, page.principal, signal),
+        current: () => authority.currentCommentRelease!(actor, pageId),
+        async post(tail, key, content) {
+          const response = await withGrant(tail === '/annotations' ? 'revise' : 'comment',
+            (runtime, grant) => runtime.fetch(grant, new Request('http://comments.internal' + tail, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ scope: page.scope, content, decisionRef: '', idempotencyKey: 'mcp-create:' + key,
+                expected: { kind: 'creation', aggregateVersion: 0 } }),
+            })));
+          if (response?.status === 409) return null;
+          if (!response?.ok) throw new Error('Comments creation failed', { cause: response?.status });
+          return await response.json() as { hash: string };
+        },
+      });
+    })));
+  }
   /** Display names of the authors. A name the page no longer knows, or that is an address, becomes « Membre 1 », « Membre 2 »… */
   async function authorNames(pageId: string, authority: CommentsAuthority<Actor>, rows: readonly ArtifactCommentRow[],
     signal: AbortSignal) {
@@ -599,7 +639,7 @@ export function openPagesComments<Actor>(
 
   /** Reads and writes of the comments store under the rights of the person of this page context. */
   function storeOf({ scope, resource, principal, pageId }: CommentsPage) {
-    const withGrant = async <T>(capability: 'read' | 'comment' | 'revise' | LifecycleCapability, run: (runtime: OpenedComments, grant: CommentsGrant) => Promise<T>, threadId?: string) => {
+    const withGrant = async <T>(capability: 'read' | 'comment' | 'revise' | LifecycleCapability, run: (runtime: OpenedComments, grant: CommentsGrant) => Promise<T>, threadId?: string, reader?: string) => {
       if (!await capabilities.check(principal, capability, [resource])) return null;
       const day = new Date(domainClock.now()).toISOString().slice(0, 10);
       const operations = capability === 'read' ? ['read'] as const : ['read', 'write'] as const;
@@ -614,7 +654,10 @@ export function openPagesComments<Actor>(
       // The thread name is kept only when the write succeeded.
       try {
         const result = await run(runtime, grant);
-        if (capability !== 'read') pageWrites?.note(pageId, result instanceof Response && !result.ok ? undefined : threadId);
+        if (capability !== 'read') {
+          const refused = result instanceof Response && !result.ok;
+          pageWrites?.note(pageId, refused ? undefined : threadId, refused ? undefined : reader);
+        }
         return result;
       } catch (error) {
         if (capability !== 'read') pageWrites?.note(pageId);
@@ -675,9 +718,55 @@ export function openPagesComments<Actor>(
     return { withGrant, head, pinReader, storedComment, approvalBasis };
   }
 
+  async function threadLifecycle(module: OpenedComments['module'], { scope, principal }: CommentsPage,
+    threadId: string, chainPage: { limit: number; cursor: string | null }): Promise<ListingPage | null> {
+    const targets = await module.services.targets({ scope,
+      selection: { kind: 'thread-structure-revisions', threadId }, capability: 'read' });
+    if (!targets.length || !(await capabilities.check(principal, 'read', targets))) return null;
+    for (const target of targets) {
+      if (!['exact', 'source-changed'].includes(await resolver.resolve(principal, target))) return null;
+    }
+    const selection = { kind: 'lifecycle-events', objectKind: 'thread', objectId: threadId } as const;
+    const chain = await module.services.read({ scope, selection, page: chainPage });
+    return (chain as ListingPage | null) ?? { records: [], nextCursor: null };
+  }
+
+  async function readBulk(page: CommentsPage, query: string, signal?: AbortSignal) {
+    const params = new URLSearchParams(query);
+    const cursor = params.get('cursor');
+    if ([...params.keys()].some(key => key !== 'cursor') || params.getAll('cursor').length > 1 ||
+        (cursor !== null && (cursor.length === 0 || cursor.length > 256))) return invalid();
+    const { withGrant } = storeOf(page);
+    // Each child holds one of the same gate places used by the individual reads.
+    const inStore = <T>(read: () => Promise<T>) => readGate.run(read, signal);
+    const seed = await inStore(() => withGrant('read', async (runtime, grant) => {
+      const { module } = runtime;
+      const listing = await module.withContext(grant, () => module.services.listByResource({
+        scope: page.scope, resource: page.resource, page: { limit: BULK_RESOURCE_LIMIT, cursor },
+      }));
+      return { runtime, grant, listing };
+    }));
+    if (!seed) return Response.json({ code: 'denied' }, { status: 403 });
+    const { runtime, grant, listing } = seed;
+    const { module } = runtime;
+    const tolerateFailure = <T>(read: () => Promise<T>) => noteFailure(read).catch(() => null);
+    const bulk = await bulkCommentsPage(listing, (threadId) => inStore(() => module.withContext(grant, async () => {
+      const comments = await tolerateFailure(() => module.services.listThreadComments({
+        scope: page.scope, threadId, page: { limit: 8, cursor: null },
+      }));
+      signal?.throwIfAborted();
+      const lifecycle = await tolerateFailure(() => threadLifecycle(module, page, threadId, { limit: 16, cursor: null }));
+      return { threadId, comments, lifecycle: lifecycle && projectLifecycle(lifecycle) };
+    })), signal);
+    return Response.json(bulk);
+  }
+
   async function routePage({ req, origin, target, path, signal }: MountRequest, tail: string, page: CommentsPage, authority: CommentsAuthority<Actor>) {
     const query = target.slice(path.length);
     const { scope, resource, principal, canComment, releaseId } = page;
+    const readerHeader = req.headers['x-pages-reader'];
+    const reader = typeof readerHeader === 'string' && /^[0-9a-f-]{36}$/.test(readerHeader)
+      ? JSON.stringify([principal, readerHeader]) : undefined;
     const isOwner = principal === scope.workspaceId.replace(/^personal:/, '');
     if (req.method === 'GET' && tail === '/context') {
       if (query) return invalid();
@@ -690,7 +779,8 @@ export function openPagesComments<Actor>(
       return Response.json({ scope, resource, principal, canComment: canComment && !readOnly,
         ...(artifactAuthority && { canModerate: page.canModerate === true && !readOnly }),
         ...(artifactAuthority && { follow: followDisplay }),
-        ...(isOwner && followDisplay && pageWrites ? { writes: pageWrites.mark(page.pageId) } : {}),
+        ...(artifactAuthority && { bulkRead: true }),
+        ...(isOwner && followDisplay && pageWrites ? { writes: pageWrites.mark(page.pageId, reader) } : {}),
         releaseId, bodyCodec: BODY_CODEC, attribution: ATTRIBUTION, lifecycle: artifactAuthority });
     }
     if (artifactAuthority && req.method === 'POST' && tail === '/follow') {
@@ -716,6 +806,7 @@ export function openPagesComments<Actor>(
       const format = /^\?format=(json|markdown)$/.exec(query)?.[1] as ExportFormat | undefined;
       return format ? exportComments(origin, format, page, authority, signal) : invalid();
     }
+    const bulkRead = artifactAuthority && req.method === 'GET' && tail === THREADS_BULK_TAIL;
     const read = req.method === 'GET' ? readPath.exec(tail) : null;
     const creation = req.method === 'POST' ? creations.get(tail) : undefined;
     // Issue #1141: thread lifecycle (close = archive, reopen = restore) is exposed
@@ -726,7 +817,7 @@ export function openPagesComments<Actor>(
     // 'read' so list() can reconstruct closed state after a reload.
     const lifecycleRead = req.method === 'GET' ? lifecyclePath.exec(tail) : null;
     const listing = req.method === 'GET' ? listingOf(tail, query, page) : null;
-    const admitted = read ? (read[1] ? 'paged' : 'head') : listing ? 'listing' : creation ? 'creation'
+    const admitted = bulkRead ? 'bulk' : read ? (read[1] ? 'paged' : 'head') : listing ? 'listing' : creation ? 'creation'
       : lifecycle ? 'lifecycle' : commentWrite ? 'comment-write' : lifecycleRead ? 'lifecycle-read' : null;
     if (!admitted) return commentsMissing();
     // Paged tails (reads and the lifecycle chain read) admit only cursor/limit
@@ -735,8 +826,8 @@ export function openPagesComments<Actor>(
     const tailKeys = [...tailParams.keys()];
     const pagedQuery = tailKeys.length === new Set(tailKeys).size &&
       tailKeys.every((key) => key === 'cursor' || (key === 'limit' && /^\d+$/.test(tailParams.get(key)!)));
-    const queryValid = admitted === 'listing' ? listing === 'valid'
-      : !query || ((admitted === 'paged' || admitted === 'lifecycle-read') && pagedQuery);
+    const queryValid = bulkRead || (admitted === 'listing' ? listing === 'valid'
+      : !query || ((admitted === 'paged' || admitted === 'lifecycle-read') && pagedQuery));
     if (!queryValid) return invalid();
     const { withGrant, pinReader, storedComment, approvalBasis, head } = storeOf(page);
     const validKey = (key: unknown) => typeof key === 'string' && key.length > 0 && key.length <= 256;
@@ -746,6 +837,7 @@ export function openPagesComments<Actor>(
       typeof (expected as { revisionHash: unknown }).revisionHash === 'string' &&
       (expected as { revisionHash: string }).revisionHash.length > 0;
     try {
+      if (bulkRead) return await noteFailure(() => readBulk(page, query, signal));
       // PR #53 B1 / R2-M1 / R3-M1: the lifecycle chain read runs inside the
       // same fault contract as every other tail — client faults answer
       // 400/403, only genuine storage/grant outages 503 with the structured
@@ -757,26 +849,8 @@ export function openPagesComments<Actor>(
         const rawLimit = params.get('limit');
         const chainPage = { limit: rawLimit === null ? 50 : Number(rawLimit), cursor: params.get('cursor') };
         return (await withGrant('read', ({ module }, grant) => module.withContext(grant, async () => {
-          // Authorize before reading: the thread must resolve to this page's
-          // resource, so a sibling page's lifecycle stays 403 without paying
-          // for a chain read on a refused request (R2-N4).
-          const targets = await module.services.targets({ scope,
-            selection: { kind: 'thread-structure-revisions', threadId }, capability: 'read' });
-          if (!targets.length || !(await capabilities.check(principal, 'read', targets))) {
-            return Response.json({ code: 'denied' }, { status: 403 });
-          }
-          for (const target of targets) {
-            if (!['exact', 'source-changed'].includes(await resolver.resolve(principal, target))) {
-              return Response.json({ code: 'denied' }, { status: 403 });
-            }
-          }
-          const chain = await module.services.read({ scope,
-            selection: { kind: 'lifecycle-events', objectKind: 'thread', objectId: threadId }, page: chainPage });
-          // A thread with no lifecycle events yet has no chain: report it as
-          // an empty page (open, no head) so list() can render its pin. Only
-          // a missing page itself stays 404 above via authority.open.
-          if (chain === null) return Response.json({ records: [], nextCursor: null });
-          return Response.json(chain);
+          const chain = await threadLifecycle(module, page, threadId, chainPage);
+          return chain ? Response.json(chain) : Response.json({ code: 'denied' }, { status: 403 });
         }))) ?? Response.json({ code: 'denied' }, { status: 403 });
       }
       // The earlier texts of an edited comment belong to its author only.
@@ -917,7 +991,7 @@ export function openPagesComments<Actor>(
           headers.set(name, Array.isArray(value) ? value.join(', ') : value);
         }
         const sent = new Request(origin + tail + query, { method: req.method, headers, body });
-        return withGrant(capability, (runtime, grant) => runtime.fetch(grant, sent), noteThreadId);
+        return withGrant(capability, (runtime, grant) => runtime.fetch(grant, sent), noteThreadId, reader);
       };
       const settled = capability === 'read' ? await write() : await writeQueue.runSerialized(page.pageId, write);
       return settled ?? Response.json({ code: 'denied' }, { status: 403 });

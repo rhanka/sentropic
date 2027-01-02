@@ -7,32 +7,38 @@ import { randomUUID } from 'node:crypto';
 // A write may also name its thread (a reopening, a deleted AI answer): the
 // follow takes those names after a reading to renumber what waits again.
 export interface PageWrites {
-  note(pageId: string, threadId?: string): void;
+  note(pageId: string, threadId?: string, reader?: string): void;
   count(pageId: string): number;
   takeThreads(pageId: string): string[];
-  /** The mark of a page: it changes with each write and each restart of this process. */
-  mark(pageId: string): string;
+  /** The mark changes with writes from other readers and each process restart. */
+  mark(pageId: string, reader?: string): string;
 }
 
 export function createPageWrites(): PageWrites {
   const boot = randomUUID();
-  const counts = new Map<string, number>();
+  const latest = new Map<string, { count: number; reader?: string; previous: number }>();
   const named = new Map<string, Set<string>>();
   return {
-    note(pageId, threadId) {
-      counts.set(pageId, (counts.get(pageId) ?? 0) + 1);
+    note(pageId, threadId, reader) {
+      const last = latest.get(pageId);
+      // Only the latest write and the last write from a different source are needed.
+      latest.set(pageId, { count: (last?.count ?? 0) + 1, reader,
+        previous: last?.reader === reader ? last?.previous ?? 0 : last?.count ?? 0 });
       if (threadId) {
         const threads = named.get(pageId);
         if (threads) threads.add(threadId); else named.set(pageId, new Set([threadId]));
       }
     },
-    count(pageId) { return counts.get(pageId) ?? 0; },
+    count(pageId) { return latest.get(pageId)?.count ?? 0; },
     takeThreads(pageId) {
       const threads = named.get(pageId);
       named.delete(pageId);
       return threads ? [...threads] : [];
     },
-    mark(pageId) { return `${boot}:${counts.get(pageId) ?? 0}`; },
+    mark(pageId, reader) {
+      const last = latest.get(pageId);
+      return `${boot}:${(reader && last?.reader === reader ? last.previous : last?.count) ?? 0}`;
+    },
   };
 }
 

@@ -106,6 +106,7 @@ export async function sendOutboxRecord(
   fetchFn: typeof globalThis.fetch,
   timeoutMs: number,
   saveCommentBody: (body: string) => Promise<boolean>,
+  readerId?: string,
 ): Promise<SendStepOutcome> {
   const mount = `/api/comments/${encodeURIComponent(record.pageId)}`;
   const postRaw = async (tail: string, body: string): Promise<SendStepOutcome> => {
@@ -116,7 +117,8 @@ export async function sendOutboxRecord(
         method: 'POST',
         credentials: 'same-origin',
         signal: AbortSignal.timeout(timeoutMs),
-        headers: { 'Content-Type': 'application/json', 'x-pages-release': record.releaseId, 'x-pages-person': record.person },
+        headers: { 'Content-Type': 'application/json', 'x-pages-release': record.releaseId, 'x-pages-person': record.person,
+          ...(readerId ? { 'x-pages-reader': readerId } : {}) },
         body,
       });
     } catch { return { kind: 'waiting' }; }
@@ -155,6 +157,7 @@ export interface CommentOutboxOptions {
   retryDelayMs?: number;
   isVisible?: () => boolean;
   onChange?: (state: OutboxSnapshot) => void;
+  readerId?: (record: OutboxRecord) => string | undefined;
   onSent?: (record: OutboxRecord, receipt?: Record<string, unknown>) => void;
   onUnauthorized?: () => void;
   onPersonMismatch?: () => void;
@@ -251,7 +254,7 @@ export function createCommentOutbox(options: CommentOutboxOptions) {
         record.commentBody = commentBody;
         return true;
       };
-      const outcome = await sendOutboxRecord(record, () => verifyBeforeRequest(record, guard), fetchFn, timeoutMs, saveBody);
+      const outcome = await sendOutboxRecord(record, () => verifyBeforeRequest(record, guard), fetchFn, timeoutMs, saveBody, options.readerId?.(record));
       if (outcome.kind === 'ok') {
         await kept.deleteText(OUTBOX_PREFIX + record.id, guard); kept.notifyTextsChanged(guard.generation);
         items = items.filter((item) => item.id !== record.id); emit();
