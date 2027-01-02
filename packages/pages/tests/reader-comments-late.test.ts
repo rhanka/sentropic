@@ -267,29 +267,49 @@ test('a real failure shows at once', limits, async (t) => {
   await shown();
 });
 
-test('a partial bulk read shows the available thread and can be retried', limits, async (t) => {
+test('bulk pages show threads before the next response, preserve them on failure, and keep their numbers', limits, async (t) => {
   const { page, store, reload, next, usual, ids, retry, open } = await openHeld(t);
   await reload();
   await (await next('/context'))[0].answer({
     ...store.ctx, resource: pageResource(store.ctx), bodyCodec: BODY_CODEC, attribution: ATTRIBUTION,
     canComment: true, lifecycle: true, bulkRead: true,
   });
-  const batch = (partial: boolean) => ({ ...usual('/by-resource'),
-    threads: ids.map(({ threadId }, index) => ({ threadId,
-      comments: partial && index === 1 ? null : usual(`/${threadId}/comments`),
-      lifecycle: { closed: null, head: null, nextCursor: null },
-    })) });
-  await (await next('/bulk'))[0].answer(batch(true));
+  const batch = (index: number) => {
+    const { threadId, annotationId } = ids[index];
+    const resource = usual('/by-resource') as { records: { threadId?: string; annotationId?: string }[] };
+    const [annotation, thread] = resource.records.filter(row => row.annotationId === annotationId);
+    const comments = usual(`/${threadId}/comments`) as { records: Record<string, unknown>[]; nextCursor: null };
+    const first = comments.records[0];
+    if (index === 0) comments.records.push({ ...first, commentId: 'reply', body: { text: 'Later reply' },
+      provenance: { attribution: ATTRIBUTION, registration: { principal: 'guest', registeredAt: 3 } } });
+    return { records: [thread], nextCursor: index === 0 ? 'page-two' : null,
+      threads: [{ threadId, annotation, comments, lifecycle: { closed: null, head: null, nextCursor: null } }] };
+  };
+  await (await next('/bulk'))[0].answer(batch(0));
+  const [continuation] = await next('/bulk');
+  await open(1);
+  const title = page.getByRole('heading', { name: 'Fil nº 1', exact: true });
+  const loading = page.getByText('Chargement des commentaires en cours…');
+  await title.waitFor();
+  await loading.waitFor();
+  await continuation.answer({}, 503);
   await (await next('/labels'))[0].answer({ reader: 'Reader' });
   const alert = page.getByText('Certains commentaires n’ont pas pu être chargés.');
   await alert.waitFor();
-  await open(1);
-  assert.equal(await page.locator('button.summary').filter({ hasText: 'Note 2' }).count(), 0);
+  await title.waitFor();
   await retry.click();
-  await (await next('/bulk'))[0].answer(batch(false));
+  await (await next('/bulk'))[0].answer(batch(0));
+  await (await next('/bulk'))[0].answer(batch(1));
   await (await next('/labels'))[0].answer({ reader: 'Reader' });
   await alert.waitFor({ state: 'hidden' });
+  await loading.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'Supprimer le commentaire', exact: true }).click();
+  await page.getByRole('button', { name: 'Valider', exact: true }).click();
+  await page.getByText('Note 1', { exact: true }).waitFor({ state: 'detached' });
+  await page.getByText('Later reply', { exact: true }).waitFor();
+  await title.waitFor();
   await open(2);
+  await page.getByRole('heading', { name: 'Fil nº 2', exact: true }).waitFor();
 });
 
 test('a new listing has its whole time, and the answers of an older one do not give it more', limits, async (t) => {

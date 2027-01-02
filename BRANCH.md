@@ -49,13 +49,13 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the branch with harness and trace both symptoms against main and its parent.
-- [ ] **Lot 1 — Progressive listing**
+- [x] **Lot 1 — Progressive listing**
   - [x] Return the authorized annotation alongside each thread head so resource cursors can be rendered independently.
   - [x] Reuse the existing assembler, keep available rows through a failed continuation, and reconcile confirmed writes.
   - [x] Cover delayed pages, partial failures, retry, and concurrent writes in `reader-comments-progressive.test.ts`.
 - [ ] **Lot 2 — Stable thread numbers**
   - [x] Assign a number per thread for the reader view and use it in both the panel and pins.
-  - [ ] Verify deletion of the first message leaves the reply and thread number visible in `reader-comments-late.test.ts`.
+  - [x] Add CI browser coverage for partial results and stable numbering after deleting the first message in `reader-comments-late.test.ts`.
 - [ ] **Lot 3 — Final validation**
   - [x] Run Pages typecheck, lint, and source unit tests.
   - [ ] Open a draft PR from this plan and verify GitHub Actions, including the Pages browser and database gates.

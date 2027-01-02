@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bulkCommentsPage, THREADS_BULK_TAIL } from '../server/comments/bulk-read.ts';
+import { bulkCommentsPage, THREADS_BULK_TAIL, type BulkCommentsPage } from '../server/comments/bulk-read.ts';
 import type { CommentsHead } from '../server/comments/assemble.ts';
 import type { CommentsContext } from '../shell/svelte/src/reader-comments.ts';
 import { commentsClient } from './fixtures/v0/comments-client.ts';
@@ -60,6 +60,14 @@ test('bulk reads match individual reads for 100 threads and stay on the authoriz
       const response = await call(path, {
         headers: { ...sameOrigin(site), Cookie: cookie, ...Object.fromEntries(new Headers(init?.headers)) },
       });
+      if (response.status === 200 && path.includes(THREADS_BULK_TAIL)) {
+        const page = JSON.parse(response.body) as BulkCommentsPage;
+        const anchors = new Set([...page.records, ...page.threads.flatMap(thread => thread.annotation ? [thread.annotation] : [])]
+          .flatMap(record => record.kind === 'annotation-revision' ? [record.annotationId] : []));
+        for (const head of page.records) {
+          if (head.kind === 'thread-structure-revision') assert.ok(anchors.has(head.annotationId!), head.threadId);
+        }
+      }
       return new Response(response.body, { status: response.status });
     });
     const { artifactId } = ownPage;
