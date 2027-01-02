@@ -160,7 +160,7 @@ function decode(value: string): Cursor | null {
 }
 
 export type CommentsToolOutcome = { ok: true; body: unknown } | { ok: false; body: unknown };
-export type ArtifactComments = Pick<PagesComments<SiteActor>, 'enabled' | 'listArtifactComments' | 'writeArtifactThread'>;
+export type ArtifactComments = Pick<PagesComments<SiteActor>, 'enabled' | 'listArtifactComments' | 'writeArtifactThread' | 'createArtifactComments'>;
 export interface CommentsToolDeps<Comments = ArtifactComments> {
   get(artifactId: string): Promise<Awaited<ReturnType<ArtifactApp['execute']>>>;
   comments: Comments | null;

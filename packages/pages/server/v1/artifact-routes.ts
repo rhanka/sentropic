@@ -12,6 +12,7 @@ import { deleteConfirmationPath } from './delete-confirmation.ts';
 import { COMMENTS_FOLLOW_TOOL_NAME, COMMENTS_LIST_TOOL_NAME, commentsFollowTool, commentsListTool, commentsWriteTools,
   runCommentsFollow, runCommentsList, runCommentsWrite,
   type ArtifactComments, type CommentsFollowPort, type CommentsWriteToolName } from './comments-tool.ts';
+import { COMMENTS_CREATE_TOOL_NAME, commentsCreateTool, runCommentsCreate } from './comments-create-tool.ts';
 import { deletePage } from './delete-page.ts';
 import { domainLanguage } from './domain-messages.ts';
 import { domainTools, getDomainTool, isDomainTool } from './domain-tool-definitions.ts';
@@ -226,6 +227,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     if (version && !protocolVersions.includes(version)) return error(400, 'invalid_protocol_version');
     const language = domainLanguage(request.headers.get('accept-language'));
     const availableDomains = domains && publicPages ? domainTools(language) : [];
+    const createComment = commentsCreateTool(language);
     switch (message.method) {
       case 'initialize': return reply({ protocolVersion: typeof args.protocolVersion === 'string' &&
         protocolVersions.includes(args.protocolVersion) ? args.protocolVersion : protocolVersions[0],
@@ -235,11 +237,11 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       case 'tools/list': return reply({ tools: [
         ...[...tools.values()].filter(({ name }) => actor.scopes.includes(scopeFor(name)) &&
           (!readOnly || allowedDuringCutover(name)) && uploadPageEnabled(name)),
-        ...[...localTools.values(), ...availableDomains].filter(({ name }) =>
+        ...[...localTools.values(), createComment, ...availableDomains].filter(({ name }) =>
           actor.scopes.includes(localScope(name)) && (!readOnly || localScope(name) === readScope)),
       ] });
       case 'tools/call': {
-        if (typeof args.name === 'string' && (localTools.has(args.name) || availableDomains.some(({ name }) => name === args.name))) {
+        if (typeof args.name === 'string' && (localTools.has(args.name) || args.name === COMMENTS_CREATE_TOOL_NAME || availableDomains.some(({ name }) => name === args.name))) {
           const scope = localScope(args.name);
           if (!actor.scopes.includes(scope)) {
             if (mcpAuth) {
@@ -263,6 +265,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
             : publicPages && args.name === visibilityTool.name ? runVisibilityTool(args.arguments ?? {}, actor, publicPages, site)
             : args.name === COMMENTS_LIST_TOOL_NAME ? runCommentsList(args.arguments ?? {}, actor, deps)
             : args.name === COMMENTS_FOLLOW_TOOL_NAME ? runCommentsFollow(args.arguments ?? {}, actor, deps)
+            : args.name === COMMENTS_CREATE_TOOL_NAME ? runCommentsCreate(args.arguments ?? {}, actor, deps, language)
             : runCommentsWrite(args.name as CommentsWriteToolName, args.arguments ?? {}, actor, deps));
           return reply({ isError: !outcome.ok, structuredContent: outcome.body,
             content: [{ type: 'text', text: JSON.stringify(outcome.body) }] });
