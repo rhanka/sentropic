@@ -64,6 +64,7 @@
 - [ ] **Lot 3 — Final validation**
   - [ ] Run Pages typecheck, lint and PostgreSQL/browser tests with dedicated test environments.
   - [ ] Open the draft PR and verify its CI state.
-- [ ] **Lot 4 — Declared reader anchors**
+- [x] **Lot 4 — Declared reader anchors**
   - [x] Add explicit declared targets and report verification status in the creation tool.
-  - [ ] Exercise script-built targets and unmatched threads in the reader.
+  - [x] Exercise script-built targets and unmatched threads in the reader.
+  - [x] Document declared targets and their response status in English and French.

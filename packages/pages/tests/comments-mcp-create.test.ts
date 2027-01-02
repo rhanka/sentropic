@@ -14,7 +14,7 @@ const html = '<!doctype html><title>MCP comments</title><h1>Review</h1><p>Before
 const withReader = (source: string) => source.replace('<title>', '<script src="/_reader/agent.js"></script>' +
   '<script src="/_reader/selection.js"></script><title>');
 
-test('an owner creates AI comments via MCP and the reader shows the pin at its element',
+test('an owner creates AI comments via MCP and the reader places verified and declared pins',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
     const { call, port, sign, idp } = await startReaderStack(t, 'pages_mcp_comment_create');
     const owner = await sign('owner', 'Ada Owner');
@@ -80,7 +80,7 @@ test('an owner creates AI comments via MCP and the reader shows the pin at its e
 
     const created = await mine('create', command);
     assert.equal(created.isError, false, JSON.stringify(created));
-    assert.equal(created.structuredContent.items.length, 2);
+    assert.deepEqual(created.structuredContent.items.map((item: { targetStatus: string }) => item.targetStatus), ['page', 'verified']);
     assert.deepEqual(await mine('create', command), created);
     assert.equal(code(await mine('create', { ...command, comments: [{ text: 'Changed batch' }] })), 'conflict');
     const rows = (await mine('list')).structuredContent.items as any[];
@@ -101,6 +101,52 @@ test('an owner creates AI comments via MCP and the reader shows the pin at its e
     const outline = await mark.boundingBox();
     const element = await page.frameLocator('iframe.published-page').getByRole('heading', { name: target.text }).boundingBox();
     assert.ok(outline && element && Math.abs(outline.y - element.y) < 2, 'the selected pin outlines the target');
+
+    const dynamicOwner = await sign('dynamic-owner');
+    const dynamicHtml = html + '<style>#drawn {display:block;width:100px;height:40px;margin-top:32px}</style><script>' +
+      'const drawing = document.createElementNS("http://www.w3.org/2000/svg", "svg"); drawing.id = "drawn";' +
+      'drawing.setAttribute("role", "img"); drawing.setAttribute("aria-label", "Drawing built on open");' +
+      'drawing.innerHTML = \'<circle cx="20" cy="20" r="15"/>\'; document.body.append(drawing);</script>';
+    const dynamic = await publishAndRead(call, dynamicOwner, dynamicHtml, withReader(dynamicHtml));
+    const dynamicAgent = await agent('dynamic-owner');
+    const declared = { mode: 'declared', id: 'drawn', role: 'img', text: 'Drawing built on open' };
+    const dynamicCommand = { artifactId: dynamic.artifactId, idempotencyKey: 'declared-batch', comments: [
+      { text: 'Review the drawing.', target: declared },
+      { text: 'Keep this unmatched thread.', target: { ...declared, id: 'never-added' } },
+    ] };
+    for (const [patch, expected] of [
+      [{ id: ' ' }, 'invalid_request'], [{ mode: 'automatic' }, 'invalid_request'],
+      [{ text: 'x'.repeat(257) }, 'invalid_request'], [{ text: '\u0000' }, 'invalid_target'],
+      [{ role: 'column' }, 'invalid_target'],
+    ] as const) {
+      assert.equal(code(await dynamicAgent('create', { ...dynamicCommand,
+        comments: [dynamicCommand.comments[0], { text: 'Malformed', target: { ...declared, ...patch } }] })), expected);
+    }
+    assert.deepEqual((await dynamicAgent('list', { artifactId: dynamic.artifactId })).structuredContent.items, []);
+    const dynamicCreated = await dynamicAgent('create', dynamicCommand);
+    assert.equal(dynamicCreated.isError, false, JSON.stringify(dynamicCreated));
+    assert.deepEqual(dynamicCreated.structuredContent.items.map((item: { targetStatus: string }) => item.targetStatus),
+      ['declared', 'declared']);
+    assert.deepEqual(await dynamicAgent('create', dynamicCommand), dynamicCreated);
+    assert.equal(code(await dynamicAgent('create', { ...dynamicCommand, comments: [{ text: 'Review the drawing.', target }] })), 'conflict');
+
+    const dynamicPage = await openPagesBrowser(t, port, dynamicOwner);
+    await dynamicPage.goto(`${site}/p/${dynamic.artifactId}`);
+    await dynamicPage.locator('[data-anchor-survey=settled]').waitFor();
+    const dynamicPins = dynamicPage.locator('button.st-review-pin');
+    assert.equal(await dynamicPins.count(), 1);
+    await dynamicPins.first().click();
+    await dynamicPage.getByText('Review the drawing.', { exact: true }).waitFor();
+    const drawingMark = dynamicPage.locator('.review-marks rect');
+    await drawingMark.waitFor();
+    const drawingBox = await dynamicPage.frameLocator('iframe.published-page')
+      .getByRole('img', { name: declared.text }).boundingBox();
+    const drawingOutline = await drawingMark.boundingBox();
+    assert.ok(drawingOutline && drawingBox && Math.abs(drawingOutline.y - drawingBox.y) < 2);
+    assert.equal(drawingBox.height, 40, 'the published stylesheet sized the drawing');
+    await dynamicPage.getByRole('button', { name: 'All threads', exact: true }).click();
+    await dynamicPage.getByText('Keep this unmatched thread.', { exact: true }).click();
+    await dynamicPage.getByText('Anchor needs review', { exact: true }).waitFor();
   });
 
 test('creation rate limits account attempts and bounds concurrent batches', async () => {

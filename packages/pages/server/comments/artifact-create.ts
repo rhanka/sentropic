@@ -75,7 +75,7 @@ export async function createArtifactThreads(page: Page, command: ArtifactCreateC
   }
 
   const prepared = comments.map(({ text, target }, index) => ({
-    text, targetStatus: target ? target.mode ?? 'verified' : 'page',
+    text, target,
     annotationId: durableId(key, index, 'annotation'), threadId: durableId(key, index, 'thread'),
     commentId: durableId(key, index, 'comment'), visual: visualOf(resource, releaseId, batchDigest, refs.get(index)),
   }));
@@ -84,7 +84,7 @@ export async function createArtifactThreads(page: Page, command: ArtifactCreateC
   if (!first && current !== releaseId) return { ok: false, code: 'page_changed' };
   const items: { threadId: string; commentId: string; targetStatus: TargetStatus }[] = [];
   const provenance = { attribution: AI_ATTRIBUTION };
-  for (const { text, targetStatus, annotationId, threadId, commentId, visual } of prepared) {
+  for (const { text, target, annotationId, threadId, commentId, visual } of prepared) {
     const primary = { resource, source: visual.anchor.source };
     // The first annotation binds this key to the entire payload and release.
     // Canonical receipts make each step replayable after a lost answer or a partial batch.
@@ -97,7 +97,7 @@ export async function createArtifactThreads(page: Page, command: ArtifactCreateC
       structureRevision: { id: threadId, hash: thread.hash }, annotationPin: { annotationId, revisionHash: annotation.hash },
       body: { text, codec: BODY_CODEC }, provenance });
     if (!comment) return { ok: false, code: 'conflict' };
-    items.push({ threadId, commentId, targetStatus });
+    items.push({ threadId, commentId, targetStatus: target ? target.mode ?? 'verified' : 'page' });
   }
   return { ok: true, items };
 }
