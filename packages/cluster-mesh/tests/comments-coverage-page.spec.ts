@@ -77,20 +77,15 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
       expect(comments?.records).toHaveLength(4);
       expect(comments?.records.some((record) => record.kind === 'comment-revision' && record.body.text === 'edited reply')).toBe(true);
     }
-    const timings = { before: [] as number[], after: [] as number[] };
-    for (const before of [true, false, false, true]) {
-      const { ms } = await measure(before, false, read);
-      timings[before ? 'before' : 'after'].push(Number(ms.toFixed(2)));
-    }
     const explain = (statements: typeof old.coverage) =>
       fixture.tx.run(true, (session) => explainCoverage(session, fixture.name, statements));
     const plans = { before: await explain(old.coverage), after: await explain(updated.coverage) };
     const depths = await fixture.tx.run(true, (session) => coverageDepths(session, fixture.name, old.coverage));
     const metrics = (page: typeof old, plan: typeof plans.before) => ({
-      sql: page.sql, coverageQueries: page.coverage.length, mapGet: page.mapGet,
+      sql: page.sql, trackedMs: Number(page.ms.toFixed(2)), coverageQueries: page.coverage.length, mapGet: page.mapGet,
       coverageMs: plan.coverageMs, coverageMapGet: plan.coverageMapGet,
     });
-    console.log('COVERAGE_BULK', JSON.stringify({ depths, timings, before: metrics(old, plans.before), after: metrics(updated, plans.after) }));
+    console.log('COVERAGE_BULK', JSON.stringify({ depths, before: metrics(old, plans.before), after: metrics(updated, plans.after) }));
     for (const [version, { samples }] of Object.entries(plans))
       console.log(`COVERAGE_EXPLAIN ${version} (resource, then thread)\n${samples.map((lines) => lines.join('\n')).join('\n\n')}`);
     expect(depths).toEqual({ 1: 120, 2: 120, 3: 96 });
@@ -101,13 +96,9 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
     expect(updated.mapGet).toBeLessThan(old.mapGet);
     const bulk = await measure(false, true, readBulk);
     expect(bulk.page).toEqual(updated.page);
-    const pageMs = { before: [] as number[], after: [] as number[] };
-    for (const before of [true, false, false, true]) {
-      const { ms } = await measure(false, false, before ? read : readBulk);
-      pageMs[before ? 'before' : 'after'].push(Number(ms.toFixed(2)));
-    }
-    const totals = ({ sql, mapGet, breakdown }: typeof bulk) => ({ sql, mapGet, breakdown });
-    console.log('COMMENTS_PAGE_BATCH', JSON.stringify({ pageMs, before: totals(updated), after: totals(bulk) }));
+    const totals = ({ sql, ms, mapGet, breakdown }: typeof bulk) =>
+      ({ sql, mapGet, trackedMs: Number(ms.toFixed(2)), breakdown });
+    console.log('COMMENTS_PAGE_BATCH', JSON.stringify({ before: totals(updated), after: totals(bulk) }));
     expect(bulk.sql).toBeLessThanOrEqual(32);
     expect(bulk.mapGet).toBeLessThan(updated.mapGet);
     resourceCursor = updated.page.listing.nextCursor;

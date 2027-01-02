@@ -40,7 +40,11 @@ describe.skipIf(!pgEnabled)('listing coverage graph', () => {
         const chains = ['n128', 'n127', 'n5', 'n5', 'cycle-a', 'ambiguous', 'null-parent',
           'barrier-child', 'disposed-child', 'free', ...textified];
         const prePrCoverage = async (root: string | null) => {
-          const { rows } = await session.execute({ text: baselineSql(`"${fixture.name}"`), values: [root, chains] });
+          // Listing rows supply unique chain IDs. The legacy GROUP BY counts
+          // duplicate seeds as repeated visits, so compare the same distinct IDs.
+          const { rows } = await session.execute({
+            text: baselineSql(`"${fixture.name}"`), values: [root, [...new Set(chains)]],
+          });
           return new Set(rows.map(({ chain }) => decodePgText(chain)));
         };
         const batch = new PgReadBatch(session);

@@ -85,4 +85,5 @@
   - [x] Withhold child data on final authority denial and abort ambient completion on later revocation.
   - [x] Explicitly narrow rejected authority checks for the CI TypeScript version.
   - [x] Keep the measured 24-thread page within 32 SQL statements in CI.
+  - [x] Compare distinct listing seeds with the legacy SQL and use measured reads for benchmark timings.
   - [ ] Regenerate the Pages standalone lock after the registry release.
