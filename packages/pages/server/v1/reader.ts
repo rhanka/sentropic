@@ -357,12 +357,12 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
       if (!place) throw new Error('No place to read comment targets');
       try {
         const grant = grants.issue({ subjectId: principal, artifactId, releaseId });
-        const result = await open({ method: 'GET', path: '/', host: new URL(originFor(releaseId)).host,
+        const result = await open({ method: 'GET', path: '/index.html', host: new URL(originFor(releaseId)).host,
           cookie: GRANT_COOKIE_NAME + '=' + grant });
         if (result.failed) throw new Error('Cannot read published HTML');
         const body = result.stream;
         if (!body) return;
-        if (result.status !== 200 || !isPageType(result.headers['content-type']) ||
+        if (result.status !== 200 || !isPageType(result.headers['content-type'] ?? '') ||
             !(Number(result.headers['content-length']) <= SMALL_FILE_BYTES)) {
           await body.cancel?.();
           return;

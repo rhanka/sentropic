@@ -39,7 +39,7 @@ export function commentsCreateTool(language: DomainLanguage) {
       } },
     outputSchema: { type: 'object', required: ['items'], properties: {
       items: { type: 'array', items: { type: 'object', required: ['threadId', 'commentId'],
-        properties: { threadId: { type: 'string' }, commentId: { type: 'string' } } },
+        properties: { threadId: { type: 'string' }, commentId: { type: 'string' } } }, },
     } },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
   } as const;
