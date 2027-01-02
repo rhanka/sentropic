@@ -107,11 +107,12 @@ test('creation rate limits account attempts and bounds concurrent batches', asyn
   for (let i = 0; i < commentCreateRate; i++) assert.equal((await admit('account', async () => ({ ...result, items: [] }))).ok, true);
   assert.deepEqual(await admit('account', async () => ({ ...result, items: [] })), { ok: false, code: 'rate_limited' });
   now += 60_000;
-  const hold = Promise.withResolvers<void>();
-  const run = async () => { await hold.promise; return { ok: true as const, items: [] }; };
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const run = async () => { await hold; return { ok: true as const, items: [] }; };
   const first = admit('account', run);
   const second = admit('other', run);
   assert.deepEqual(await admit('third', run), { ok: false, code: 'comments_busy' });
-  hold.resolve();
+  release();
   for (const pending of [first, second]) assert.equal((await pending).ok, true);
 });

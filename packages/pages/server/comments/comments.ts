@@ -501,7 +501,7 @@ export function openPagesComments<Actor>(
             throw error;
           });
           const visual = record?.visualAnchors[0];
-          if (visual?.anchor.kind === 'ui' && isDeepStrictEqual(record.primary.resource, page.resource))
+          if (record && visual?.anchor.kind === 'ui' && isDeepStrictEqual(record.primary.resource, page.resource))
             return { releaseId: visual.anchor.renderVersion, digest: visual.frame.digest };
         },
         html: async (releaseId) => authority.readCommentHtml?.(pageId, releaseId, page.principal, signal),
