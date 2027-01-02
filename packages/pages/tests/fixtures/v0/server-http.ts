@@ -60,7 +60,8 @@ export type Client = ReturnType<typeof client>;
 export const sameOrigin = (origin: string) => ({ Origin: origin, 'Sec-Fetch-Site': 'same-origin' });
 
 export function cookie(headers: IncomingHttpHeaders, name: string) {
-  const value = headers['set-cookie']?.find((entry) => entry.startsWith(`${name}=`));
+  const value = headers['set-cookie']?.find((entry) =>
+    entry.startsWith(`${name}=`) || (name === nonceName && entry.startsWith(`${name}_`)));
   assert.ok(value, `Missing cookie ${name}`);
   assert.doesNotMatch(value, /;\s*Domain=/i);
   return value.split(';', 1)[0];
@@ -136,7 +137,7 @@ export async function readPublishedPage(call: Client, session: string, artifactI
   assert.equal((await redeem('')).status, 403);
   const active = await redeem(nonceCookie);
   assert.equal(active.status, 204);
-  assert.match(active.headers['set-cookie']![0], /__Host-artifacts_nonce=;.*Max-Age=0/);
+  assert.match(active.headers['set-cookie']![0], /__Host-artifacts_nonce_[0-9a-f]{16}=;.*Max-Age=0/);
   assert.match(active.headers['set-cookie']![1], /Secure; HttpOnly; Path=\/; SameSite=None; Partitioned; Max-Age=55/);
   const grant = cookie(active.headers, grantName);
   const raw = await call('/index.html', { host, headers: { Cookie: grant, 'Sec-Fetch-Dest': 'iframe' } });

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { createPostgresArtifactStore } from '@sentropic/artifacts/adapters/postgres';
+import type { TicketRecord } from '@sentropic/artifacts/content/grants';
 import { parseContentHost } from '@sentropic/artifacts/content/routing';
 import { createLifecycleService } from '@sentropic/artifacts/server/lifecycle';
 import type { BrowserFlowBinding } from '@sentropic/artifacts/adapters/postgres-activation';
@@ -20,6 +21,11 @@ export interface ArtifactReaderTarget {
   releaseId: string;
   channel: 'stable' | 'pinned';
   targetOrigin: string;
+  nonce: string;
+}
+/** A successful content-origin consume: the consumed ticket the grant is issued from, beside the nonce candidate that matched the flow. */
+export interface ContentOriginActivation {
+  ticket: TicketRecord;
   nonce: string;
 }
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -166,7 +172,8 @@ export function createArtifactReaderActivation(options: {
   };
   return { ...authority,
     /** Resolve issuing authority through the package flow port, never package-owned SQL. */
-    async consumeForContentOrigin(input: Parameters<typeof authority.consume>[1]) {
+    async consumeForContentOrigin(input: Omit<Parameters<typeof authority.consume>[1], 'nonce'> & { nonce: string | readonly string[] }):
+      Promise<ContentOriginActivation | undefined> {
       const request = Object.freeze({ ...input });
       const url = new URL(request.targetOrigin);
       if (url.protocol !== 'https:' || url.origin !== request.targetOrigin || url.port) return undefined;
@@ -190,8 +197,15 @@ export function createArtifactReaderActivation(options: {
       // Package peek enforces expiry and namespace generation before resolving subject/session.
       const flow = await (await storage(namespace)).flows.peek(request.flowId);
       if (!flow || flow.artifactId !== artifactId || flow.targetOrigin !== request.targetOrigin) return undefined;
-      return authority.consume({ tenantId: bound[0] as string, workspaceId: bound[1] as string,
-        subjectId: flow.subjectId, sessionId: flow.sessionId }, request);
+      const candidates = Array.isArray(request.nonce) ? request.nonce : [request.nonce];
+      const matched = candidates.find(candidate =>
+        typeof candidate === 'string' && /^[A-Za-z0-9_-]{43,128}$/.test(candidate) && digest(candidate) === flow.nonceDigest);
+      if (!matched) return undefined;
+      const ticket = await authority.consume({ tenantId: bound[0] as string, workspaceId: bound[1] as string,
+        subjectId: flow.subjectId, sessionId: flow.sessionId }, { ...request, nonce: matched });
+      // The matched nonce travels beside the consumed ticket so the host clears exactly that one cookie.
+      if (!ticket) return undefined;
+      return { ticket, nonce: matched };
     },
   };
 }

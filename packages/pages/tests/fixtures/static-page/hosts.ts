@@ -22,7 +22,9 @@ const preauth = '__Host-pages_preauth';
 const siteCookie = '__Host-pages_session';
 const prehandoff = '__Host-pages_prehandoff';
 const artifactCookie = '__Host-pages_artifact_session';
-const nonceCookie = '__Host-artifacts_nonce';
+const nonceCookiePrefix = '__Host-artifacts_nonce_';
+const nonceCookieFor = (nonce: string) =>
+  nonceCookiePrefix + createHash('sha256').update(nonce).digest('hex').slice(0, 16);
 const grantCookie = '__Host-artifacts_grant';
 const workspace = 'workspace-publisher';
 const digest = (value: string) => createHash('sha256').update(value).digest('base64url');
@@ -254,7 +256,7 @@ export async function startPagesFixture(t: TestContext) {
     }
     if (req.method === 'GET' && path === '/_reader/nonce') {
       const nonce = opaque();
-      res.setHeader('Set-Cookie', cookie(nonceCookie, nonce, 60, true));
+      res.setHeader('Set-Cookie', cookie(nonceCookieFor(nonce), nonce, 60, true));
       return send(res, 200, { nonce });
     }
     if (req.method === 'POST' && path === '/_reader/activate') {
@@ -262,11 +264,11 @@ export async function startPagesFixture(t: TestContext) {
       const input = await jsonBody<{ ticketId: string; flowId: string }>(req);
       const ticket = tickets.get(input.ticketId);
       if (Object.keys(input).length !== 2 || !ticket || ticket.expires < Date.now() || ticket.flowId !== input.flowId ||
-          ticket.nonce !== jar.get(nonceCookie) || ticket.releaseId !== release.id || !liveSession(ticket.session, id)) return send(res, 403);
+          ticket.nonce !== jar.get(nonceCookieFor(ticket.nonce)) || ticket.releaseId !== release.id || !liveSession(ticket.session, id)) return send(res, 403);
       tickets.delete(input.ticketId);
       const grant = opaque();
       grants.set(grant, { session: ticket.session, releaseId: ticket.releaseId, expires: Date.now() + 55_000 });
-      res.setHeader('Set-Cookie', [cookie(nonceCookie, '', 0, true), cookie(grantCookie, grant, 55, true)]);
+      res.setHeader('Set-Cookie', [cookie(nonceCookieFor(ticket.nonce), '', 0, true), cookie(grantCookie, grant, 55, true)]);
       return send(res, 204);
     }
     if (req.method !== 'GET') return send(res, 404);

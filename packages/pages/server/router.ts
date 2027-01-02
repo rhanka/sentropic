@@ -48,6 +48,8 @@ const ownControls = new Set([...rawControls, '_reader', 'p', 'mcp', 'healthz', '
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
 const readerAgentDigest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const nonceCookie = '__Host-artifacts_nonce';
+const nonceCookieFor = (nonce: string) =>
+  `${nonceCookie}_${createHash('sha256').update(nonce).digest('hex').slice(0, 16)}`;
 const grantCookie = '__Host-artifacts_grant';
 const personal = 'personal';
 const jsonLimit = 64 * 1024;
@@ -408,13 +410,15 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
   async function activate(route: Route, id: string, note: ReaderNote) {
     if (!sameOrigin(route) || route.req.headers['x-artifact-activation'] !== '1') return forbidden();
     const { flowId, ticketId } = await json(route.req);
-    const nonce = readCookie(route.req, nonceCookie);
-    if (flowId !== nonce || typeof ticketId !== 'string') return forbidden();
+    if (typeof flowId !== 'string' || !noncePattern.test(flowId) || typeof ticketId !== 'string') return forbidden();
+    const cookieName = nonceCookieFor(flowId);
+    const nonce = readCookie(route.req, cookieName);
+    if (flowId !== nonce) return forbidden();
     if (artifactReader) {
       const token = await artifactReader.redeem(id, nonce, ticketId);
       if (!token) return notFound();
       const headers = new Headers();
-      headers.append('Set-Cookie', rawCookie(nonceCookie, '', 0));
+      headers.append('Set-Cookie', rawCookie(cookieName, '', 0));
       headers.append('Set-Cookie', rawCookie(grantCookie, token, artifactReader.grantAge));
       return new Response(null, { status: 204, headers });
     }
@@ -425,14 +429,14 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     note.seenReleaseId = seenReleaseId ?? undefined;
     if (seenReleaseId !== grant.releaseId) return notFound();
     const headers = new Headers();
-    headers.append('Set-Cookie', rawCookie(nonceCookie, '', 0));
+    headers.append('Set-Cookie', rawCookie(cookieName, '', 0));
     headers.append('Set-Cookie', rawCookie(grantCookie, grant.value));
     return new Response(null, { status: 204, headers });
   }
 
   function newNonce() {
     const nonce = randomBytes(32).toString('base64url');
-    return Response.json({ nonce }, { headers: { 'Set-Cookie': rawCookie(nonceCookie, nonce) } });
+    return Response.json({ nonce }, { headers: { 'Set-Cookie': rawCookie(nonceCookieFor(nonce), nonce) } });
   }
 
   type FileView = 'reader' | 'neutral' | 'separate' | 'own';

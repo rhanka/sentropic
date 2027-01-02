@@ -169,7 +169,7 @@ test('the root mesh mount passes native site and UUID requests through unchanged
   assert.equal((await call('/healthz', { host: rawBase + ':443' })).status, 404);
   const host = randomUUID() + '.' + rawBase;
   const nonce = await call('/_reader/nonce', { host });
-  assert.match(nonce.headers['set-cookie']?.[0] ?? '', /^__Host-artifacts_nonce=/);
+  assert.match(nonce.headers['set-cookie']?.[0] ?? '', /^__Host-artifacts_nonce_[0-9a-f]{16}=/);
   const raw = await call('/_reader/bridge', { host });
   assert.equal(raw.status, 200);
   assert.ok(String(raw.headers['content-security-policy']).endsWith('frame-ancestors ' + site));

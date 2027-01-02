@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHmacGrantSigner } from '@sentropic/artifacts/content/grants';
 import { grantCookie } from '@sentropic/artifacts/content/headers';
-import { createContentHost, type ContentHostOptions } from '../src/host';
+import { createContentHost, type ContentActivationInput, type ContentHostOptions } from '../src/host';
 
 const artifactId = '11111111-1111-4111-8111-111111111111';
 const releaseA = '22222222-2222-4222-8222-222222222222';
@@ -35,8 +35,9 @@ beforeEach(() => {
     publication: { getCurrent: vi.fn(async (id: string) => id === artifactId ? { releaseId: currentRelease, manifest } : undefined),
       getRelease: vi.fn(async (id: string) => [releaseA, releaseB].includes(id) ? { releaseId: id, artifactId, manifest } : undefined) },
     blobs: { getBlob: vi.fn(async () => bytes) },
-    activate: vi.fn(async () => ({ subjectId: 'reader', artifactId, releaseId: releaseA, channel: 'stable' as const,
-      ticketId: 'ticket', expiresAt: now + 60000 })),
+    activate: vi.fn(async (input: ContentActivationInput) => ({ ticket: { subjectId: 'reader', artifactId, releaseId: releaseA,
+      channel: 'stable' as const, ticketId: 'ticket', expiresAt: now + 60000 },
+      nonce: typeof input.nonce === 'string' ? input.nonce : input.nonce[0]! })),
   };
   host = createContentHost(options);
 });
@@ -157,15 +158,25 @@ describe('content browser activation transport', () => {
     return request(stable, '/_reader/activate', { method: 'POST', headers, body: JSON.stringify(body) });
   }
 
-  it('should bind a host-only browser nonce and sign only the acknowledged consume', async () => {
+  it('should bind a host-only browser nonce, sign only the acknowledged consume and clear the matched nonce cookie', async () => {
     const started = await bootstrap();
     expect(started.status).toBe(200);
     expect((await started.json()).nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(started.headers.get('set-cookie')).toMatch(/^__Host-artifacts_nonce=.+; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=60$/);
-    const response = await activate();
+    const setCookie = started.headers.get('set-cookie')!;
+    expect(setCookie).toMatch(/^__Host-artifacts_nonce_[0-9a-f]{16}=.+; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=60$/);
+    const pair = setCookie.split(';', 1)[0]!;
+    const name = pair.slice(0, pair.indexOf('='));
+    const response = await request(stable, '/_reader/activate', { method: 'POST', headers: {
+      origin: stable, 'content-type': 'application/json', 'x-artifact-activation': '1', cookie: pair },
+      body: JSON.stringify({ flowId: 'flow', ticketId: 'ticket' }) });
     expect(response.status).toBe(204);
-    expect(response.headers.get('set-cookie')).toContain('__Host-artifacts_grant=');
-    expect(response.headers.get('set-cookie')).not.toContain('Domain=');
+    const cookies = response.headers.getSetCookie();
+    const grant = cookies.find(entry => entry.startsWith('__Host-artifacts_grant='));
+    expect(grant).toBeDefined();
+    expect(grant).not.toContain('Domain=');
+    // Success clears exactly the nonce cookie that matched, and no other nonce cookie.
+    const cleared = `${name}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+    expect(cookies.filter(entry => entry.startsWith('__Host-artifacts_nonce_'))).toEqual([cleared]);
     expect(options.activate).toHaveBeenCalledWith(expect.objectContaining({ flowId: 'flow', ticketId: 'ticket', targetOrigin: stable,
       nonce: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) }));
   });
@@ -176,18 +187,22 @@ describe('content browser activation transport', () => {
     expect(options.activate).not.toHaveBeenCalled();
   });
 
-  it('should refuse forged body identity, duplicate nonce cookies and foreign bootstrap origins', async () => {
+  it('should refuse forged body identity, a duplicated nonce cookie and foreign bootstrap origins', async () => {
     expect((await activate({}, { flowId: 'flow', ticketId: 'ticket', subjectId: 'owner' } as never)).status).toBe(400);
-    expect((await activate({ cookie: '__Host-artifacts_nonce=a; __Host-artifacts_nonce=b' })).status).toBe(403);
+    // A real duplicate: the present per-nonce name twice, each pair carrying its valid value.
+    const started = await bootstrap();
+    const pair = started.headers.get('set-cookie')!.split(';', 1)[0]!;
+    expect((await activate({ cookie: `${pair}; ${pair}` })).status).toBe(403);
     expect((await request(stable, '/_reader/nonce', { headers: { origin: 'https://evil.test' } })).status).toBe(403);
     expect(options.activate).not.toHaveBeenCalled();
   });
 
   it.each(['denied', 'uncertain', 'wrong-target'])('should emit no cookie on %s consume', async failure => {
-    vi.mocked(options.activate).mockImplementation(async () => {
+    vi.mocked(options.activate).mockImplementation(async input => {
       if (failure === 'uncertain') throw new Error('commit outcome unknown');
       if (failure === 'denied') return undefined;
-      return { subjectId: 'reader', artifactId, releaseId: releaseB, channel: 'pinned', ticketId: 'ticket', expiresAt: now + 60000 };
+      return { ticket: { subjectId: 'reader', artifactId, releaseId: releaseB, channel: 'pinned' as const,
+        ticketId: 'ticket', expiresAt: now + 60000 }, nonce: typeof input.nonce === 'string' ? input.nonce : input.nonce[0]! };
     });
     const response = await activate();
     expect(response.status).toBe(403);
