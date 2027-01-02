@@ -519,7 +519,7 @@ test('production tools/list composition and the publish/version/revert/access/de
   };
 
   // tools/list composition: read token sees the 8 read tools, write token
-  // sees the 17 write tools visible without browser upload, both see 25.
+  // sees the 18 write tools visible without browser upload, both see 26.
   const readToken = await idp.accessToken('owner', READ);
   const writeToken = await idp.accessToken('owner', WRITE);
   const bothToken = await idp.accessToken('owner', `${READ} ${WRITE}`);
@@ -527,9 +527,9 @@ test('production tools/list composition and the publish/version/revert/access/de
   assert.deepEqual(await list(writeToken),
     [...WRITE_TOOLS].filter((name) => name !== 'artifacts_create_upload_page').sort());
   const both = await list(bothToken);
-  assert.equal(both.length, 25);
+  assert.equal(both.length, 26);
   const without = await list(bothToken, closed);
-  assert.equal(without.length, 24);
+  assert.equal(without.length, 25);
   assert.deepEqual(without, both.filter((name: string) => name !== visibility), 'without the option, the tool is not listed');
   assert.ok(!both.includes('artifacts_create_upload_page'));
   assert.ok(both.includes('artifacts_delete'));
