@@ -15,6 +15,7 @@
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
+  - [x] `package-lock.json`
   - [x] `api/src/services/artifacts/reader-activation.ts`
   - [x] `api/tests/api/artifacts-reader-activation.test.ts`
   - [x] `apps/artifact-content/README.md`
@@ -22,7 +23,10 @@
   - [x] `apps/artifact-content/tests/application-mode.test.ts`
   - [x] `apps/artifact-content/tests/concurrent-tabs-activation.test.ts`
   - [x] `apps/artifact-content/tests/host.test.ts`
+  - [x] `packages/pages/package.json`
+  - [x] `packages/pages/package-lock.json`
   - [x] `packages/pages/server/router.ts`
+  - [x] `packages/pages/tests/artifacts-host.test.ts`
   - [x] `packages/pages/tests/fixtures/static-page/hosts.ts`
   - [x] `packages/pages/tests/fixtures/v0/server-http.ts`
   - [x] `packages/pages/tests/pages-service.test.ts`
@@ -76,6 +80,7 @@
   - [x] `api/tests/api/artifacts-reader-activation.test.ts`: several candidates — the matching one is chosen and returned beside the ticket, none matching is refused and the ticket stays usable.
   - [x] `packages/pages/tests/reader-two-tabs.test.ts`: the other redemption order (second opening redeemed first) and page reads with the cookies of the jar (145 lines).
 - [ ] **Lot 5 — Final validation**
+  - [x] Pin `@sentropic/artifacts` 0.2.41 for Pages and align the lockfiles and host test.
   - [x] `apps/artifact-content/tests/host.test.ts` run alone with the app vitest config: 28 tests passed.
   - [x] `apps/artifact-content/tests/concurrent-tabs-activation.test.ts` run alone with the app vitest config: 3 tests passed.
   - [x] `apps/artifact-content/tests/application-mode.test.ts` and `apps/artifact-content/tests/live-assertion.test.ts` run alone with the app vitest config: 4 and 65 tests passed.
