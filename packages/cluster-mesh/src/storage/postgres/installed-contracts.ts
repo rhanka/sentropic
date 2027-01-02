@@ -27,6 +27,7 @@ export interface PgInstalledContext extends PgProjectionContext {
 }
 export interface PgInstalledOperation {
   readonly operation: 'read' | 'write' | 'maintain';
+  readonly batchReads?: boolean;
   execute(input: unknown, context: PgInstalledContext): Promise<unknown>;
 }
 export type PgPurgeFinalizer = (job: RootPurgeJob, context: PgInstalledContext) => Promise<void>;

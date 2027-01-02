@@ -1,5 +1,7 @@
 import type { CanonicalChainRecord, CanonicalReadSelection, LifecycleEventRecord } from '@sentropic/comments';
 import { decodePgJson, decodePgText, decodePgUtf8 } from '../storage/postgres/codec.js';
+import { PgReadBatch } from '../storage/postgres/read-batch.js';
+import { commentsPgValue } from './postgres-records.js';
 import type { PgChain } from '../storage/postgres/effects.js';
 import { quotePgIdentifier, type PgProjectionContext } from '../storage/postgres/protocol.js';
 import { pgMapKey } from '../storage/postgres/roots.js';
@@ -80,14 +82,15 @@ export const listedStates = async (context: PgProjectionContext, records: readon
   const data = quotePgIdentifier(context.layout.dataSchema);
   const selections = records.map(lifecycle);
   const chains = selections.map((selection) => chainIdentity(selection).key);
-  const result = await context.session.execute({
-    text: `SELECT ord, ${data}.map_get($1::bigint, key) AS metadata
-      FROM unnest($2::text[]) WITH ORDINALITY AS keys(key, ord) ORDER BY ord`,
-    values: [context.root, chains.map((chain) => pgMapKey('chain', chain))],
-  });
-  const heads = result.rows.flatMap((row, i) => {
-    if (row.metadata === null) return [];
-    const metadata = decodePgJson<PgChain>(decodePgUtf8(row.metadata));
+  const metadata = context.session instanceof PgReadBatch
+    ? await Promise.all(chains.map((chain) => commentsPgValue<PgChain>(context, 'chain', chain)))
+    : (await context.session.execute({
+      text: `SELECT ord, ${data}.map_get($1::bigint, key) AS metadata
+        FROM unnest($2::text[]) WITH ORDINALITY AS keys(key, ord) ORDER BY ord`,
+      values: [context.root, chains.map((chain) => pgMapKey('chain', chain))],
+    })).rows.map((row) => row.metadata === null ? null : decodePgJson<PgChain>(decodePgUtf8(row.metadata)));
+  const heads = metadata.flatMap((metadata, i) => {
+    if (!metadata) return [];
     return [{ chainId: chains[i]!, headHash: metadata.head, terminalSequence: metadata.count, selection: selections[i]! }];
   });
   const events = new Map<string, LifecycleEventRecord>();

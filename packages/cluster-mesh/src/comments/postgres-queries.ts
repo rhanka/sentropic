@@ -3,6 +3,8 @@ import type { CanonicalReadSelection } from '@sentropic/comments';
 import { StorageCapacityExceededError } from '../storage/errors.js';
 import { quotePgIdentifier, type PgQueryContext, type PgRegisteredQuery } from '../storage/postgres/protocol.js';
 import { decodePgJson, decodePgText } from '../storage/postgres/codec.js';
+import { executeOrderedPgRead, PgReadBatch } from '../storage/postgres/read-batch.js';
+import { pgMapKey } from '../storage/postgres/roots.js';
 import { chainIdentity, commentsResourceKey, invalid, sameScope } from './storage-schema.js';
 import { availableChains, pageBudget } from './listing-page.js';
 export const COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES = 1048576;
@@ -34,7 +36,7 @@ export const commentsPgQuery =
     // Drive resource reads from (scope, resource, chain, hash). Check each candidate
     // against the captured root before LIMIT, including after edits and staged imports.
     const source = resource === null ? `${projection}.comments_chains` : `${projection}.comments_resources`;
-    const result = await context.session.execute({
+    const result = await executeOrderedPgRead(context.session, 'chain_key COLLATE "C"', {
       text: `SELECT c.chain_key, h.selection::text, h.links::text, m.metadata::text
         FROM ${source} c
         CROSS JOIN LATERAL (SELECT convert_from(
@@ -47,6 +49,14 @@ export const commentsPgQuery =
       values: [context.root, scope, context.cursor as string | null, resource ?? selection, thread, context.limit + 1],
     });
     const rows = result.rows.slice(0, context.limit);
+    if (context.session instanceof PgReadBatch) {
+      for (const row of rows) {
+        context.session.remember({
+          text: `SELECT ${data}.map_get($1::bigint, $2) AS value`,
+          values: [context.root, pgMapKey('chain', decodePgText(row.chain_key))],
+        }, { rows: [{ value: Buffer.from(decodePgText(row.metadata)) }] });
+      }
+    }
     const available = await availableChains(context, rows.map((row) => decodePgText(row.chain_key)));
     const fits = pageBudget(context.maxEncodedBytes);
     const records: unknown[] = [];
