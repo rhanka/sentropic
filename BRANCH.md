@@ -22,6 +22,7 @@
   - `packages/pages/tests/reader-comments-late.test.ts`
   - `packages/pages/tests/comments-edit-delete.test.ts`
   - `packages/pages/tests/any-page-fallback.test.ts`
+  - `packages/pages/tests/artifact-frame.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -36,6 +37,7 @@
   - [ ] Record rationale, impact, and rollback in the feedback loop if an exception is needed.
 
 ## Feedback Loop
+- [x] BR1499-EX1: Extend test scope to `artifact-frame.test.ts` so the draft retry case uses an unconfirmed close. Test fixture only. Roll back by reverting this exception and the fixture change together.
 
 ## AI Flaky tests
 - [x] No AI provider tests in this scope.
@@ -59,4 +61,5 @@
   - [x] Test per-reader write marks in `page-writes.test.ts`.
   - [x] Run related reader and outbox tests with `make test-pages` and `make -f packages/pages/Makefile test-pages-db`.
   - [x] Run `make typecheck-pages` and `make scope-check`.
+  - [x] Run the full frame and comment suites after correcting the draft retry fixture.
   - [ ] Open a draft PR.
