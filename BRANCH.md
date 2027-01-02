@@ -49,6 +49,7 @@
   - [x] Serve paged bulk reads through the existing Pages read authority and gate.
   - [ ] Compare bulk and individual thread results and verify the page/account boundary in `comments-listings.test.ts`.
 - [ ] **Lot 2 — Reader and partial failures**
+  - [x] Read bulk pages with legacy compatibility and show an inline retry for partial results.
   - [ ] Verify the 100-thread request count and pagination with `comments-bulk-read.test.ts`.
   - [ ] Exercise partial failure and retry in `reader-comments-late.test.ts`.
 - [ ] **Lot 3 — Final validation**

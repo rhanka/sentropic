@@ -664,7 +664,8 @@
     const awaited = () => !disposed && generation === reviewGeneration && turn === lastListing;
     expectComments(reloadComments);
     try {
-      const rows = await client.list(awaited, () => { if (awaited()) commentsWait.answered(); });
+      let partial = false;
+      const rows = await client.list(awaited, () => { if (awaited()) commentsWait.answered(); }, () => { partial = true; });
       if (awaited()) {
         const known = new Map(comments.map(row => [row.id, row]));
         if (afterApproval || rows.some(row => {
@@ -677,10 +678,11 @@
         }
         comments = rows;
         commentsListed = true;
-        commentsFailed = false;
-        commentError = '';
+        commentsFailed = partial;
+        commentError = partial ? get(translate)('Certains commentaires n’ont pas pu être chargés.', 'Some comments could not be loaded.') : '';
         commentErrorSignIn = false;
-        if (uncertain) writeUncertain = false;
+        retryComments = partial ? reloadComments : undefined;
+        if (uncertain && !partial) writeUncertain = false;
       }
     } catch (cause) {
       if (awaited()) {
