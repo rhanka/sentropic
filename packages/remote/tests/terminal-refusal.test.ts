@@ -483,7 +483,7 @@ test('while the site makes sure of its place, the page says that it waits, and o
   const page = open(t);
   const [socket] = page.sockets;
   const pause = site(undefined, '2', holds);
-  const now = () => [page.said(), page.offered().filter((name) => name!.startsWith('Take control'))];
+  const now = () => [page.said(), page.offered().filter((name) => name === 'Take control' || name === 'Resume')];
   socket.emit(opened);
   socket.emit(pause);
   assert.deepEqual(now(), [en('terminal.resuming'), []]);

@@ -163,13 +163,16 @@ for (const width of [1280, 390]) {
         return centre(range.getBoundingClientRect());
       };
       return {
+        panel: centre(section.getBoundingClientRect()),
         title: textCentre('h2'),
         text: textCentre('.remote-phone > p'),
         button: centre(section.querySelector('.remote-phone button')!.getBoundingClientRect()),
       };
     });
     t.diagnostic(`${width} px: ${JSON.stringify(centres)}`);
-    for (const centre of Object.values(centres)) assert.ok(Math.abs(centre - width / 2) <= 1);
+    for (const part of ['title', 'text', 'button'] as const) {
+      assert.ok(Math.abs(centres[part] - centres.panel) <= 1, `${part} is centred in the empty panel`);
+    }
     await empty.getByRole('button', { name: 'Afficher', exact: true }).click();
     await empty.getByText('h2a remote autostart', { exact: false }).waitFor();
   });

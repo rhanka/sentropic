@@ -489,13 +489,13 @@ test('should require a workstation check after uncertain input and never replay 
   const { desk, page, input, send, text } = await drafted(t);
   desk.says.key = 'uncertain';
   await send.tap();
-  const checked = page.getByRole('button', { name: fr('control.checked') });
-  await checked.waitFor();
   const attempt = sentText(page, text);
+  const checked = attempt.getByRole('button', { name: fr('control.checked'), exact: true });
+  await checked.waitFor();
   await attempt.getByText(fr('terminal.send.uncertain'), { exact: true }).waitFor();
   await attempt.getByText(fr('control.unsure'), { exact: true }).waitFor();
   assert.equal(await received(page, text).count(), 0);
-  assert.equal(await attempt.getByRole('button', { name: fr('control.checked') }).count(), 1);
+  assert.equal(await checked.count(), 1);
   assert.equal(await send.isDisabled(), true);
   assert.equal(await input.inputValue(), text);
   const before = desk.typed();
