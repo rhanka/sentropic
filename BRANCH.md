@@ -50,8 +50,8 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the branch with harness and trace both symptoms against main and its parent.
 - [ ] **Lot 1 — Progressive listing**
-  - [ ] Return the authorized annotation alongside each thread head so resource cursors can be rendered independently.
-  - [ ] Reuse the existing assembler, keep available rows through a failed continuation, and reconcile confirmed writes.
+  - [x] Return the authorized annotation alongside each thread head so resource cursors can be rendered independently.
+  - [x] Reuse the existing assembler, keep available rows through a failed continuation, and reconcile confirmed writes.
   - [ ] Cover delayed pages, partial failures, retry, and concurrent writes in `reader-comments-progressive.test.ts`.
 - [ ] **Lot 2 — Stable thread numbers**
   - [ ] Assign a number per thread for the reader view and use it in both the panel and pins.
