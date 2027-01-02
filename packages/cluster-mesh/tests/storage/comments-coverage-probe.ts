@@ -33,6 +33,8 @@ export const watchCoveragePage = (driver: InjectedPgDriver, schema: string) => {
     const coverage: SqlStatement[] = [];
     driver.transaction = (options, run) => transaction(options, async (session) => {
       if (tracked) await enableTracking(session);
+      // A pooled backend may still have function stats from its previous page.
+      const initialCalls = tracked ? await calls(session, schema) : 0;
       const result = await run({ execute(statement) {
         sql++;
         if (!statement.text.startsWith('WITH RECURSIVE seeds AS (')) return session.execute(statement);
@@ -42,7 +44,7 @@ export const watchCoveragePage = (driver: InjectedPgDriver, schema: string) => {
       } });
       if (tracked) {
         const transactionCalls = await calls(session, schema);
-        mapGet += transactionCalls;
+        mapGet += transactionCalls - initialCalls;
       }
       return result;
     });
@@ -58,6 +60,7 @@ export const watchCoveragePage = (driver: InjectedPgDriver, schema: string) => {
 
 export const explainCoverage = async (session: PgSession, schema: string, statements: SqlStatement[]) => {
   await enableTracking(session);
+  const initialCalls = await calls(session, schema);
   let ms = 0;
   const samples: string[][] = [];
   for (const [i, statement] of statements.entries()) {
@@ -66,7 +69,7 @@ export const explainCoverage = async (session: PgSession, schema: string, statem
     ms += Number(lines.at(-1)?.match(/Execution Time: ([\d.]+)/)?.[1]);
     if (i < 2) samples.push(lines);
   }
-  return { coverageMs: Number(ms.toFixed(2)), coverageMapGet: await calls(session, schema), samples };
+  return { coverageMs: Number(ms.toFixed(2)), coverageMapGet: await calls(session, schema) - initialCalls, samples };
 };
 
 export const coverageDepths = async (session: PgSession, schema: string, statements: SqlStatement[]) => {
