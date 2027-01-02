@@ -36,6 +36,7 @@
   - [ ] Record rationale, impact, and rollback in the feedback loop if an exception is needed.
 
 ## Feedback Loop
+- [x] Preserve creation order within each bulk page using the thread registration time after CI caught a swapped MCP pin.
 
 ## AI Flaky tests
 - [x] Work covers deterministic comments fixtures.

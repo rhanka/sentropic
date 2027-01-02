@@ -44,6 +44,7 @@ export interface AssembledThread {
   readonly releaseId: string | null;
   readonly annotationHash: string;
   readonly structureHash: string;
+  readonly registeredAt?: number;
   readonly rows: readonly AssembledRow[];
 }
 
@@ -115,6 +116,7 @@ function assembleWithComments(visible: readonly VisibleThread[], comments: reado
     const reviewAnchor = reviewAnchorOf(annotation);
     assembled.push({ threadId: thread.threadId, sectionKey, annotationId: annotation.annotationId,
       releaseId: renderVersionOf(annotation),
+      registeredAt: thread.provenance?.registration?.registeredAt,
       ...(reviewAnchor ? { reviewAnchor } : {}),
       annotationHash: annotation.hash, structureHash: thread.hash, rows });
   }

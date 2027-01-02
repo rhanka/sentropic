@@ -680,7 +680,7 @@
     }
     try {
       let partial = false;
-      const show = (rows: ReaderRow[], retain: boolean, approved = false, progressive = false) => {
+      const show = (rows: ReaderRow[], retain: boolean, approved = false) => {
         if (!awaited()) return;
         const known = new Map(comments.map(row => [row.id, row]));
         if (approved || rows.some(row => {
@@ -692,11 +692,11 @@
           keptDraftVersion++;
         }
         for (const row of rows) known.set(row.id, row);
-        comments = threadNumbers.assign(retain ? [...known.values()] : rows, progressive);
+        comments = threadNumbers.assign(retain ? [...known.values()] : rows);
         commentsListed = true;
       };
       const rows = await client.list(awaited, () => { if (awaited()) commentsWait.answered(); }, () => { partial = true; },
-        available => { if (available.length) show(available, true, false, true); });
+        available => { if (available.length) show(available, true); });
       if (awaited()) {
         show(rows, partial, afterApproval);
         commentsFailed = partial;

@@ -1,6 +1,6 @@
 import { encodePin, readPin, type ReviewAnchor } from '../../../core/src/review/anchor.ts';
 import type { CommentRevisionRecord } from '@sentropic/comments';
-export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor } & ReaderOriginMetadata;
+export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor; threadRegisteredAt?: number } & ReaderOriginMetadata;
 export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnchor; draftKey?: string };
 
 /** Retry-map key of a dialog or whole-page draft, shared with the capture view that moves it. */
@@ -462,6 +462,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
           revision: meta.hash,
           origin: originOf(meta.attribution),
           approval: approvalOf(meta.attribution, meta.principal, headAt),
+          ...(thread.registeredAt !== undefined && { threadRegisteredAt: thread.registeredAt }),
           ...(thread.reviewAnchor ? { reviewAnchor: thread.reviewAnchor } : {}),
           authorship: resolveAuthorshipFromFallback(wire, {
             resolveHumanActor: (principal) => {

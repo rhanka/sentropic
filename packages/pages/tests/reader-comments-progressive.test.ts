@@ -29,7 +29,8 @@ function deferred<T>() {
 
 function bulk(threadId: string, records: ReturnType<typeof comment>[], nextCursor: string | null = null) {
   return {
-    records: [{ kind: 'thread-structure-revision', threadId, annotationId: threadId, hash: threadId + ':thread' }],
+    records: [{ kind: 'thread-structure-revision', threadId, annotationId: threadId, hash: threadId + ':thread',
+      provenance: { registration: { registeredAt: threadId === 'one' ? 1 : 2 } } }],
     nextCursor,
     threads: [{
       threadId,
@@ -103,16 +104,21 @@ test('an older bulk continuation cannot overwrite pins for a confirmed write', a
   assert.deepEqual((await client.list()).map(row => [row.id, row.body]), [['first', 'Edited again']]);
 });
 
-test('a thread keeps its number when only its newer reply remains', async t => {
+test('a bulk page numbers threads by creation even when only a newer reply remains', async t => {
   let deleted = false;
-  t.mock.method(globalThis, 'fetch', async (path: string) => path.endsWith('/threads/bulk')
-    ? Response.json(bulk('one', deleted ? [reply] : [root, reply], 'next'))
-    : path.endsWith('?cursor=next') ? Response.json(bulk('two', [other])) : Response.json({}));
+  t.mock.method(globalThis, 'fetch', async (path: string) => {
+    if (!path.endsWith('/threads/bulk')) return Response.json({});
+    const first = bulk('one', deleted ? [reply] : [root, reply]);
+    const second = bulk('two', [other]);
+    return Response.json({ records: [...second.records, ...first.records],
+      threads: [...second.threads, ...first.threads], nextCursor: null });
+  });
   const client = reader();
   const numbers = createReaderThreadNumbers();
-  const list = async () => groupReaderThreads(numbers.assign(await client.list(), true))
+  const list = async (registry = numbers) => groupReaderThreads(registry.assign(await client.list()))
     .map(thread => [readerThreadNumber(thread), thread.comments.map(row => row.id)]);
   assert.deepEqual(await list(), [[1, ['first', 'reply']], [2, ['other']]]);
   deleted = true;
   assert.deepEqual(await list(), [[1, ['reply']], [2, ['other']]]);
+  assert.deepEqual(await list(createReaderThreadNumbers()), [[1, ['reply']], [2, ['other']]]);
 });
