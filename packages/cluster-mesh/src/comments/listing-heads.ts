@@ -56,17 +56,19 @@ export const listedHeads = async (context: PgProjectionContext, heads: readonly 
   const data = quotePgIdentifier(context.layout.dataSchema);
   const { scope } = commentsControlAddress(context);
   const keys = heads.map((h) => pgMapKey('chain-record', chainRecordKey(h.chainId, h.terminalSequence - 1)));
+  const retained = heads.map((head) => head.retainedRef ?? null);
+  const useRetained = retained.some((ref) => ref !== null);
   const result = await context.session.execute({
     text: `WITH refs AS MATERIALIZED (
-        SELECT ord, COALESCE(retained::jsonb, convert_from(${data}.map_get($1::bigint, key), 'UTF8')::jsonb) AS ref
-        FROM unnest($2::text[], $4::text[]) WITH ORDINALITY AS keys(key, retained, ord)
+        SELECT ord, ${useRetained ? 'COALESCE(retained::jsonb, ' : ''}convert_from(${data}.map_get($1::bigint, key), 'UTF8')::jsonb${useRetained ? ')' : ''} AS ref
+        FROM unnest($2::text[]${useRetained ? ', $4::text[]' : ''}) WITH ORDINALITY AS keys(key, ${useRetained ? 'retained, ' : ''}ord)
       )
       SELECT ref->>'hash' AS hash, p.bytes FROM refs
       LEFT JOIN LATERAL (
         SELECT bytes FROM ${data}.payloads WHERE scope_key=$3 AND id=ref->>'payload' AND NOT erased LIMIT 1
       ) p ON true
       ORDER BY ord`,
-    values: [context.root, keys, scope, heads.map((head) => head.retainedRef ?? null)],
+    values: [context.root, keys, scope, ...(useRetained ? [retained] : [])],
   });
   return heads.map((head, i) => {
     const row = result.rows[i];

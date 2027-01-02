@@ -65,15 +65,16 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm branch, worktree and scope boundaries.
   - [x] Trace the resource, thread and lifecycle reads that form a bulk page.
-- [ ] **Lot 1 — Coverage query and PostgreSQL proof**
+- [x] **Lot 1 — Coverage query and PostgreSQL proof**
   - [x] Read shared coverage nodes once per lookup.
   - [x] Cover cycles, depth, malformed parents, barriers and disposed nodes.
   - [x] Add a CI comparison of both SQL versions on 120 threads with replies and edits in the CI comments lane.
-- [ ] **Lot 2 — Final validation**
-  - [ ] Run Cluster Mesh typecheck, lint and scoped source tests.
+- [x] **Lot 2 — Final validation**
+  - [x] Run Cluster Mesh typecheck, lint and scoped source tests.
   - [x] Bump Cluster Mesh and synchronize its version references and lock metadata.
-  - [ ] Open a draft PR and read the PostgreSQL measurements in CI.
+  - [x] Open a draft PR and read the PostgreSQL measurements in CI.
 - [ ] **Lot 3 — Bulk page reads**
-  - [ ] Batch child reads at one root and compare authority, availability, ordering, and continuation with the previous page.
-  - [ ] Record SQL by caller and statement, map lookups and timings in the CI coverage page test.
-  - [ ] Prepare the Pages integration and verify when its registry pin can be resolved.
+  - [x] Batch child reads at one root and compare authority, availability, ordering, and continuation with the previous page.
+  - [x] Record SQL by caller and statement, map lookups and timings in the CI coverage page test.
+  - [x] Prepare the Pages integration and qualify it against the candidate archive.
+  - [ ] Regenerate the Pages standalone lock after the registry release.
