@@ -11,12 +11,12 @@ import { AWAY_MS, OPEN_TIMEOUT_MS, RETRY_DELAYS_MS } from '../src/ui/terminal/vi
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 const en = (key: MessageKey) => messages[key].en;
-// What each reason of the site leads to: the name of the button that helps, next to « Back to the list ». A stop ends the
+// What each reason of the site leads to: the name of the button that helps, next to « Back ». A stop ends the
 // terminal instead, and the last one that is left out goes with the lock of a restart.
 const WAYS: Readonly<Record<Exclude<BrowserErrorCode, 'killed' | 'recovery-required'>, string | undefined>> = {
-  'not-available': 'Try again', capacity: 'Try again', 'stale-incarnation': undefined, excluded: undefined, 'not-controller': 'Take control again',
-  'step-up-required': 'Take control again', 'timebox-expired': 'Reconnect', 'node-quarantined': 'Try again',
-  'audit-unavailable': 'Try again', 'broker-generation-unconfirmed': 'Try again', 'protocol-error': 'Reload the page',
+  'not-available': 'Try again', capacity: 'Try again', 'stale-incarnation': undefined, excluded: undefined, 'not-controller': 'Resume',
+  'step-up-required': 'Resume', 'timebox-expired': 'Reconnect', 'node-quarantined': 'Try again',
+  'audit-unavailable': 'Try again', 'broker-generation-unconfirmed': 'Try again', 'protocol-error': 'Reload',
 };
 const CONTROL = ['not-controller', 'step-up-required'];
 /** The site comes back by itself from these ones: nothing else has to be said. */
@@ -73,7 +73,7 @@ test('each reason of the site has its own sentence and a way out, in both langua
     if (CONTROL.includes(code)) page.sockets[0].emit(opened);
     page.refuse(code);
     assert.equal(page.said(), en(sentence(code)));
-    assert.ok(page.offered().includes(CONTROL.includes(code) ? 'Close terminal' : 'Back to the list'), code);
+    assert.ok(page.offered().includes(CONTROL.includes(code) ? 'Close terminal' : 'Back'), code);
     if (way) assert.ok(page.offered().includes(way), `${code}: ${page.offered()}`);
     else assert.equal(page.offered().includes('Try again'), false, code);
     assert.equal(page.root.textContent!.includes(code), false, code);
@@ -88,7 +88,7 @@ test('a reason that this page does not know still has a sentence, and can be tri
   const page = open(t);
   page.refuse('host-unavailable', true);
   assert.equal(page.said(), en('refused.unknown') + ' ' + en('refused.again'));
-  assert.deepEqual(page.offered().slice(0, 2), ['Back to the list', 'Try again']);
+  assert.deepEqual(page.offered().slice(0, 2), ['Back', 'Try again']);
   page.refuse('toString', false, 3);
   assert.deepEqual([page.said(), page.offered().includes('Try again')], [en('refused.unknown'), false]);
 });
@@ -112,8 +112,8 @@ test('another try takes another channel, and what was written waits in its field
 test('a refusal goes back to the list, on another connection or on a new page, as its button says', (t) => {
   const page = open(t);
   page.refuse('excluded');
-  assert.equal(button(page.root, 'Back to the list').className.includes('primary'), true, 'the only way out is in evidence');
-  page.tap('Back to the list');
+  assert.equal(button(page.root, 'Back').className.includes('primary'), true, 'the only way out is in evidence');
+  page.tap('Back');
   assert.equal(page.root.querySelector('#terminal-panel > section'), null);
 
   const late = open(t);
@@ -129,7 +129,7 @@ test('a refusal goes back to the list, on another connection or on a new page, a
   let loaded = 0;
   Object.defineProperty(old.window.location, 'reload', { configurable: true, value: () => { loaded++; } });
   old.refuse('protocol-error');
-  old.tap('Reload the page');
+  old.tap('Reload');
   assert.equal(loaded, 1);
 });
 
@@ -145,7 +145,7 @@ test('who loses control without a cut keeps the terminal, and one tap asks for i
   assert.equal(page.said(), en('refused.not-controller'));
   assert.equal(page.surfaces[0].disposed, false);
   assert.equal(page.sent('term.close').length, 0);
-  page.tap('Take control again');
+  page.tap('Resume');
   assert.equal(page.sent('term.ctl').length, 2);
 });
 
@@ -215,7 +215,7 @@ test('a quarantine keeps its reason and a way out at each of its announces, and 
   lift.focus();
   for (let time = 0; time < 3; time++) {
     socket.emit(site('quarantined', '2'));
-    assert.deepEqual([page.said(), page.offered().slice(0, 2)], [en('refused.node-quarantined'), ['Back to the list', 'Try again']]);
+    assert.deepEqual([page.said(), page.offered().slice(0, 2)], [en('refused.node-quarantined'), ['Back', 'Try again']]);
     assert.equal(doc.activeElement, lift, 'who lifts it keeps their place');
   }
   assert.deepEqual([page.text(), page.asked().length], ['', 0], 'nothing of it stays on screen');
@@ -320,7 +320,7 @@ test('a stop ends every terminal, and nothing opens one again by itself after it
     for (const persisted of [false, true]) {
       socket.emit(site('killed', '2', { persisted }));
       assert.deepEqual([page.said(), page.text(), page.offered()[0], page.offered().includes('Try again')],
-        [en('terminal.closedByStop'), '', 'Back to the list', false], name);
+        [en('terminal.closedByStop'), '', 'Back', false], name);
     }
     const count = page.asked().length;
     openConversation(page.root, work.name!).click();
@@ -344,7 +344,7 @@ test('after a stop a session opens again on a tap only once its workstation is b
   socket.emit({ ...snapshotEnd(3, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
   socket.emit(site('killed', '2'));
   socket.emit(site(undefined, '3'));
-  button(page.root, 'Back to the list').focus();
+  button(page.root, 'Back').focus();
   assert.deepEqual(now(), [waits, false]);
   t.mock.timers.tick(GONE_MS);
   assert.deepEqual(now(), [`${en('terminal.closedByStop')} ${en('workstation.late')}`, false]);
@@ -497,7 +497,7 @@ test('while the site makes sure of its place, the page says that it waits, and o
     assert.deepEqual(now(), [en('terminal.resuming'), []]);
   }
   socket.emit(site(undefined, '2'));
-  assert.deepEqual(now(), [en('control.revoked'), ['Take control again']]);
+  assert.deepEqual(now(), [en('control.revoked'), ['Resume']]);
 });
 
 const PAUSE = site(undefined, '2', holds);
@@ -552,7 +552,7 @@ test('only the record of the workstation says that the session is over', (t) => 
   assert.equal(ended(t, { incarnation: work.incarnation, exitCode: 0 }).said(), en('terminal.ended'));
   for (const more of [{}, { reason: 'tomorrow' }, { reason: 'toString', incarnation: work.incarnation }]) {
     const page = ended(t, more);
-    assert.deepEqual([page.said(), page.offered()[0]], [en('refused.unknown'), 'Back to the list']);
+    assert.deepEqual([page.said(), page.offered()[0]], [en('refused.unknown'), 'Back']);
   }
 });
 
@@ -569,15 +569,15 @@ test('once the cause of its end has passed, a closed terminal no longer tells it
     next.ready();
     const shut = site(latch, '2', { mode: 'restricted' });
     next.emit(shut);
-    assert.deepEqual([page.said(), page.offered()[0], page.offered().includes('Open again')], [cause, 'Back to the list', false], reason);
+    assert.deepEqual([page.said(), page.offered()[0], page.offered().includes('Open again')], [cause, 'Back', false], reason);
     next.emit(site(undefined, '3'));
-    assert.deepEqual([page.said(), page.offered().slice(0, 2)], [en(after), ['Back to the list', 'Open again']], reason);
+    assert.deepEqual([page.said(), page.offered().slice(0, 2)], [en(after), ['Back', 'Open again']], reason);
 
     // Nothing could open it during another lock or a cut: what is said stays true, and the button comes back after them.
     button(page.root, 'Open again').focus();
     next.emit(shut);
     assert.deepEqual([page.said(), page.offered().includes('Open again')], [en(after), false], reason);
-    assert.equal(page.window.document.activeElement?.textContent, 'Back to the list');
+    assert.equal(page.window.document.activeElement?.textContent, 'Back');
     next.emit(site(undefined, '4'));
     next.handlers.close();
     assert.deepEqual([page.said(), page.offered().includes('Open again')], [en(after), false], reason);
@@ -599,7 +599,7 @@ test('an end whose cause does not pass offers nothing but the list', (t) => {
     const page = ended(t, more);
     const cause = page.said();
     page.sockets[0].emit(site(undefined, '2'));
-    assert.deepEqual([page.said(), page.offered()[0], page.offered().includes('Open again')], [cause, 'Back to the list', false], JSON.stringify(more));
+    assert.deepEqual([page.said(), page.offered()[0], page.offered().includes('Open again')], [cause, 'Back', false], JSON.stringify(more));
   }
 });
 
@@ -695,7 +695,7 @@ test('nothing is asked again after a final refusal, nor once the person or the l
     'a final refusal': (page) => page.refuse('excluded', false, page.asked().at(-1)!.ch),
     'a stop': (page) => page.refuse('killed', false, page.asked().at(-1)!.ch),
     'the end of the session': (page) => page.sockets[0].emit({ t: 'term.exit', ch: page.asked().at(-1)!.ch, sid: work.sid }),
-    'the way back to the list': (page) => page.tap('Back to the list'),
+    'the way back to the list': (page) => page.tap('Back'),
     'a cut of the page': (page) => page.sockets[0].handlers.close(),
   };
   for (const [name, end] of Object.entries(ends)) {

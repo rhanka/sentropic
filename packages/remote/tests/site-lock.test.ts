@@ -229,7 +229,7 @@ test('a quarantine takes the terminal away until a person lifts it, then it come
   for (let time = 0; time < 4; time++) {
     site.beat();
     p.pump();
-    assert.deepEqual(p.shown(), { status: en('refused.node-quarantined'), text: '', open: ['Back to the list', 'Try again'] });
+    assert.deepEqual(p.shown(), { status: en('refused.node-quarantined'), text: '', open: ['Back', 'Try again'] });
   }
   await site.lift('unquarantine');
   site.beat();
@@ -258,7 +258,7 @@ test('after a stop and its lift nothing opens again by itself: the workstation s
     other.now.cut();
     other.retry();
   }
-  const stopped = { status: en('terminal.closedByStop'), text: '', open: ['Back to the list'] };
+  const stopped = { status: en('terminal.closedByStop'), text: '', open: ['Back'] };
   for (let time = 0; time < 3; time++) {
     for (const other of [p, late]) assert.deepEqual([other.shown(), other.list()], [stopped, '']);
     site.beat();
@@ -311,7 +311,7 @@ async function slept(t: TestContext, ended = false) {
       const back = site.workstation(row);
       wakes();
       assert.deepEqual([p.now.asked, back.asked()], [[], []], 'the stop ended this terminal: nothing is left for it');
-      assert.deepEqual(p.shown(), { status: en('terminal.closedByStop'), text: '', open: ['Back to the list', 'Open again'] });
+      assert.deepEqual(p.shown(), { status: en('terminal.closedByStop'), text: '', open: ['Back', 'Open again'] });
       button(p.root, 'Open again').click();
       p.pump();
       back.writes('all of it');
@@ -359,7 +359,7 @@ test('nor does it during a quarantine, or once it is lifted while the site holds
   const { site, p, late, ends } = await slept(t);
   await site.quarantine();
   p.retry();
-  const locked = { status: en('refused.node-quarantined'), text: '', open: ['Back to the list', 'Try again'] };
+  const locked = { status: en('refused.node-quarantined'), text: '', open: ['Back', 'Try again'] };
   assert.deepEqual(p.shown(), locked);
   // The next word of the site answers the person, on the link where somebody can be lifting the quarantine.
   const { cut } = p.now;

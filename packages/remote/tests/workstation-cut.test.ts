@@ -219,7 +219,7 @@ test('after two minutes the terminal says what to run on the workstation, keeps 
   assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut, after it', status: 'Viewing only' });
   j.type();
   assert.equal(back.socket.all('term.in').length, 0, 'the control ended with the 30 seconds');
-  assert.equal(button(j.f.root, 'Take control again').disabled, false);
+  assert.equal(button(j.f.root, 'Resume').disabled, false);
 });
 
 test('a page that reconnects while the workstation is away waits for it too', { timeout }, async t => {
@@ -343,7 +343,7 @@ test('a page back from a cut can take control on the first press after the works
     j.node.opened(undefined, 7);
     j.pump();
   };
-  const take = () => button(j.f.root, 'Take control again');
+  const take = () => button(j.f.root, 'Resume');
   const checked = () => {
     j.node.receive({ t: 'term.in.synced', ch: j.node.socket.last('term.in.sync').ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
     j.pump();
@@ -380,7 +380,7 @@ for (const when of ['before', 'during']) test(`a press after a loss ${when} sync
   if (when === 'during') j.node.receive(loss);
   j.pump();
   const requests = () => j.pages[1].sent.filter(record => record.t === 'term.ctl' && record.action === 'acquire');
-  button(j.f.root, 'Take control again').click();
+  button(j.f.root, 'Resume').click();
   j.pump();
   assert.equal(requests().length, 0);
   j.node.receive({ t: 'err', ch, code: 'not-controller', retryable: false });
@@ -397,7 +397,7 @@ test('a workstation that refuses sync on its return lets the page ask again', { 
   back.catalogue();
   back.receive({ t: 'err', ch: back.socket.last('term.in.sync').ch, code: 'not-controller', retryable: false });
   j.pump();
-  button(j.f.root, 'Take control again').click();
+  button(j.f.root, 'Resume').click();
   j.pump();
   assert.equal(back.socket.last('term.ctl').action, 'acquire');
 });
@@ -417,7 +417,7 @@ test('a request for control is not lost either when the workstation leaves befor
   assert.equal(j.shown().status, messages['terminal.inputChecking'].en);
   back.receive({ t: 'term.in.synced', ch: back.socket.last('term.in.sync').ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
   j.pump();
-  const take = button(j.f.root, 'Take control again');
+  const take = button(j.f.root, 'Resume');
   take.click();
   j.pump();
   // The old channel went with the link. It cannot be closed on this one.

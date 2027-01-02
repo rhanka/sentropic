@@ -422,7 +422,7 @@ test('a stop goes through while an opening goes on, from the conversation and fr
   applied(2);
   assert.deepEqual([types(page), typed(), left], [[], [' \x1b', '\x7f'], ['sent']]);
   button(root, en('terminal.stop')).click();
-  button(root.querySelector<HTMLElement>(`[role="group"][aria-label="${en('terminal.stop')}"]`)!, en('confirmation.confirm')).click();
+  button(root.querySelector<HTMLElement>(`[role="group"][aria-label="${en('terminal.stopLabel')}"]`)!, en('confirmation.confirm')).click();
   assert.deepEqual([stopped, status()], [[address.sid], en('terminal.opening')]);
 });
 

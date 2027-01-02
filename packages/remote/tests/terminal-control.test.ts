@@ -618,7 +618,7 @@ test('the stop of a session stays within reach during a repair, also between its
   const stopped: string[] = [];
   const { receive, root, view, surfaces: [surface] } = terminal(t, { stopIfIncarnation: async ({ sid }) => { stopped.push(sid); return 'stopped'; } });
   const stop = button(root, says('terminal.stop'));
-  const [stopPanel, pastePanel] = (['terminal.stop', 'terminal.pasteTitle'] as const)
+  const [stopPanel, pastePanel] = (['terminal.stopLabel', 'terminal.pasteTitle'] as const)
     .map(key => root.querySelector<HTMLElement>(`[role="group"][aria-label="${says(key)}"]`)!);
   const confirm = button(stopPanel, says('confirmation.confirm'));
   const paste = button(pastePanel, says('confirmation.confirm'));
