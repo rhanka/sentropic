@@ -91,11 +91,14 @@ test('an owner creates AI comments via MCP and the reader shows the pin at its e
 
     const page = await openPagesBrowser(t, port, owner);
     await page.goto(`${site}/p/${artifactId}`);
-    const pin = page.locator('button.st-review-pin');
+    await page.locator('[data-anchor-survey=settled]').waitFor();
+    const pin = page.locator('button.st-review-pin[data-pin-index="2"]');
     await pin.waitFor();
     await pin.click();
     await page.getByText('Check this section.', { exact: true }).waitFor();
-    const outline = await page.locator('.review-marks rect').boundingBox();
+    const mark = page.locator('.review-marks rect');
+    await mark.waitFor();
+    const outline = await mark.boundingBox();
     const element = await page.frameLocator('iframe.published-page').getByRole('heading', { name: target.text }).boundingBox();
     assert.ok(outline && element && Math.abs(outline.y - element.y) < 2, 'the selected pin outlines the target');
   });
