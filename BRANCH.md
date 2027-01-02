@@ -80,6 +80,7 @@
   - [x] Prepare the Pages integration and qualify it against the candidate archive.
   - [x] Check non-string coverage parents against the pre-change SQL in both read paths.
   - [x] Order batched SQL rows by the keys used by each paginated or positional reader.
+  - [x] Verify each ordered UNION arm supplies its key to the window function.
   - [x] Finish authority checks and settle queued batch statements before returning a bulk page.
   - [x] Withhold child data on final authority denial and abort ambient completion on later revocation.
   - [x] Explicitly narrow rejected authority checks for the CI TypeScript version.
