@@ -117,6 +117,10 @@ export function createArtifactCommentsAuthority({ pool, storageScopeId, director
       return { title: pageDisplayTitle(artifact.title ?? '', artifact.display_title) ?? '', currentVersion: artifact.release_id ?? '',
         versions: new Map(releases.map(({ id, created_at }) => [id, created_at.toISOString()])) };
     },
+    readCommentHtml: reader.readCommentHtml,
+    async currentCommentRelease(actor: SiteActor, pageId: string) {
+      return (await access(actor, pageId, undefined, 'write'))?.selection.releaseId;
+    },
     open: (actor: SiteActor, pageId: string, requestedRelease?: string) => open(actor, pageId, requestedRelease, false),
     // Page context for the artifact owner through MCP: read-only unless the tool writes.
     openTrusted: (actor: SiteActor, pageId: string, write = false) => open(actor, pageId, undefined, write ? 'write' : 'read'),

@@ -351,7 +351,27 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
   return {
     /** Absent when no page can be open to everyone. */
     visitors: options.publicPage && { publicPage, rawPublic, holdsGrant: (token: string) => !!claimsOf(token) },
-    resolve, select, evaluateGate, issue, redeem, grantAge: CONTENT_GRANT_TTL_SECONDS,
+    resolve, select, evaluateGate, issue, redeem,
+    async readCommentHtml(artifactId: string, releaseId: string, principal: string, signal?: AbortSignal) {
+      const place = await takePlace(principal, signal);
+      if (!place) throw new Error('No place to read comment targets');
+      try {
+        const grant = grants.issue({ subjectId: principal, artifactId, releaseId });
+        const result = await open({ method: 'GET', path: '/', host: new URL(originFor(releaseId)).host,
+          cookie: GRANT_COOKIE_NAME + '=' + grant });
+        if (result.failed) throw new Error('Cannot read published HTML');
+        const body = result.stream;
+        if (!body) return;
+        if (result.status !== 200 || !isPageType(result.headers['content-type']) ||
+            !(Number(result.headers['content-length']) <= SMALL_FILE_BYTES)) {
+          await body.cancel?.();
+          return;
+        }
+        const bytes = await readBody(body, SMALL_FILE_BYTES, signal);
+        try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return; }
+      } finally { place.release(); }
+    },
+    grantAge: CONTENT_GRANT_TTL_SECONDS,
     sessions: {
       async issue(id: string, session: SiteSession) {
         // Use the expiration of the sealed OIDC session itself.
