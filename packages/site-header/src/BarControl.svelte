@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ChevronDown } from '@lucide/svelte';
+  import { createAttachmentKey } from 'svelte/attachments';
   import { tick } from 'svelte';
   import { Menu, MenuPopover, Tooltip } from '@sentropic/design-system-svelte';
   import type { HeaderService } from './SharedHeader.svelte.js';
@@ -49,8 +50,21 @@
     };
   });
 
+  const menuActions = $derived([...(service.items ?? []), ...(service.itemGroup?.items ?? [])]);
+  const nameMenuActions = {
+    [createAttachmentKey()]: (menu: HTMLElement) => {
+      $effect(() => {
+        menu.querySelectorAll('[role="menuitem"]').forEach((button, index) => {
+          const name = menuActions[index]?.accessibleName;
+          if (name) button.setAttribute('aria-label', name);
+          else button.removeAttribute('aria-label');
+        });
+      });
+    },
+  };
+
   function select(value: string) {
-    const item = service.items?.find(item => item.value === value);
+    const item = menuActions.find(item => item.value === value);
     trigger?.focus();
     open = false;
     if (item && !item.disabled) item.onclick();
@@ -117,7 +131,8 @@
         </div>
       {/if}
       {#each service.items as action (action.value)}
-        <button type="button" disabled={action.disabled} aria-busy={action.busy} aria-pressed={action.selected}
+        {#if action.explanation}<span class="summary">{action.explanation}</span>{/if}
+        <button type="button" aria-label={action.accessibleName} disabled={action.disabled} aria-busy={action.busy} aria-pressed={action.selected}
           onclick={() => {
             if (!action.keepOpen) close();
             action.onclick();
@@ -135,7 +150,9 @@
           {#if accountEmail && accountEmail !== accountName}<span>{accountEmail}</span>{/if}
         </div>
       {/if}
-      <Menu dense label={service.label} items={service.items} onselect={select} />
+      <Menu dense label={service.label} {...nameMenuActions}
+        items={[...service.items, ...(service.itemGroup ? [{ kind: 'group' as const, label: service.itemGroup.label }, ...service.itemGroup.items] : [])]}
+        onselect={select} />
     </MenuPopover>
   {/if}
 </span>

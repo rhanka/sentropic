@@ -55,11 +55,21 @@
     {#each services as service}
       {#if service.items}
         {#each service.items as action}
-          <button type="button" class:danger={action.danger} disabled={action.disabled} onclick={() => run(action.onclick)}>
+          <button type="button" aria-label={action.accessibleName} class:danger={action.danger} disabled={action.disabled} onclick={() => run(action.onclick)}>
             {#if typeof action.icon === 'function'}<span aria-hidden="true"><action.icon size={16} /></span>{/if}
             {action.label}
           </button>
         {/each}
+        {#if service.itemGroup}
+          <section aria-label={service.itemGroup.label}>
+            <strong role="heading" aria-level="2">{service.itemGroup.label}</strong>
+            {#each service.itemGroup.items as item}
+              <button type="button" aria-label={item.accessibleName} disabled={item.disabled} onclick={() => run(item.onclick)}>
+                {item.label}
+              </button>
+            {/each}
+          </section>
+        {/if}
       {:else if service.onclick}
         {@const activate = service.onclick}
         <button type="button" onclick={() => run(activate)}>
@@ -94,7 +104,8 @@
       {/if}
       {#if !accountName || expanded}
         {#each accountItems as item}
-          <button type="button" class="action" aria-busy={item.busy} disabled={item.disabled} onclick={() => run(item.onclick)}>
+          {#if item.explanation}<span>{item.explanation}</span>{/if}
+          <button type="button" class="action" aria-label={item.accessibleName} aria-busy={item.busy} disabled={item.disabled} onclick={() => run(item.onclick)}>
             {#if typeof item.icon === 'function'}<span aria-hidden="true"><item.icon size={16} /></span>{/if}
             {item.label}
           </button>

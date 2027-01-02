@@ -277,18 +277,13 @@
   const canShareAction = $derived(!!gate?.canShare && !account?.readOnly);
   const actions = $derived([
     { value: 'copy', icon: Copy, label: $translate('Copier', 'Copy'), onclick: copyPage },
-    { value: 'standalone', icon: ExternalLink, label: $translate('Ouvrir seule', 'Open on its own'),
+    { value: 'standalone', icon: ExternalLink, label: $translate('Ouvrir', 'Open'),
+      accessibleName: $translate('Ouvrir seule', 'Open on its own'),
       onclick: () => {
         const page = new URL(location.href);
         page.searchParams.set('view', 'page');
         window.open(page.href, '_blank', 'noopener');
       } },
-    ...(gate?.commentsEnabled && account?.artifacts ? [
-      { value: 'comments-markdown', icon: Download, label: $translate('Télécharger les commentaires (Markdown)', 'Download the comments (Markdown)'),
-        disabled: pageActionBusy, onclick: () => saveComments('markdown') },
-      { value: 'comments-json', icon: Download, label: $translate('Télécharger les commentaires (JSON)', 'Download the comments (JSON)'),
-        disabled: pageActionBusy, onclick: () => saveComments('json') },
-    ] : []),
     ...(artifactId && gate?.owner?.isYou && (account?.artifacts || !account?.readOnly) ? [{
       value: 'version', icon: History, label: account?.artifacts ? $translate('Versions', 'Versions') :
         $translate('Publier une nouvelle version', 'Publish a new version'),
@@ -323,6 +318,17 @@
     });
     if (page) result.push({
       label: $translate('Actions de la page', 'Page actions'), icon: Ellipsis, items: actions,
+      itemGroup: gate?.commentsEnabled && account?.artifacts ? {
+        label: $translate('Télécharger les commentaires', 'Download comments'),
+        items: [
+          { value: 'comments-markdown', icon: Download, label: 'Markdown',
+            accessibleName: $translate('Télécharger les commentaires (Markdown)', 'Download the comments (Markdown)'),
+            disabled: pageActionBusy, onclick: () => saveComments('markdown') },
+          { value: 'comments-json', icon: Download, label: 'JSON',
+            accessibleName: $translate('Télécharger les commentaires (JSON)', 'Download the comments (JSON)'),
+            disabled: pageActionBusy, onclick: () => saveComments('json') },
+        ],
+      } : undefined,
     });
     return result;
   });

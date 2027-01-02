@@ -965,12 +965,14 @@ test('the signed-in owner header fits phones and keeps all page actions availabl
   const labels = {
     fr: {
       pin: "Désépingler l'en-tête", comments: 'Commentaires, 12 fils ouverts', menu: 'Menu du site', close: 'Fermer',
+      download: 'Télécharger les commentaires',
       actions: ['Partager', 'Copier', 'Ouvrir seule', 'Versions', 'Supprimer', 'Compte de Camille', 'Se déconnecter',
         'Clair', 'Sombre', 'Automatique', 'Langue du navigateur', 'Français', 'English'],
       exports: ['Télécharger les commentaires (Markdown)', 'Télécharger les commentaires (JSON)'],
     },
     en: {
       pin: 'Unpin the header', comments: 'Comments, 12 open threads', menu: 'Site menu', close: 'Close',
+      download: 'Download comments',
       actions: ['Share', 'Copy', 'Open on its own', 'Versions', 'Delete', 'Account for Camille', 'Sign out',
         'Light', 'Dark', 'Automatic', 'Browser language', 'Français', 'English'],
       exports: ['Download the comments (Markdown)', 'Download the comments (JSON)'],
@@ -1019,6 +1021,11 @@ test('the signed-in owner header fits phones and keeps all page actions availabl
           await menu.click();
           const drawer = page.getByRole('dialog', { name: names.menu, exact: true });
           for (const name of names.actions) await drawer.getByRole('button', { name, exact: true }).waitFor();
+          const downloads = drawer.getByRole('region', { name: names.download, exact: true });
+          assert.equal(await downloads.count(), commentsEnabled ? 1 : 0, configuration);
+          if (commentsEnabled) {
+            assert.deepEqual(await downloads.getByRole('button').allTextContents().then(labels => labels.map(label => label.trim())), ['Markdown', 'JSON']);
+          }
           for (const name of names.exports) {
             assert.equal(await drawer.getByRole('button', { name, exact: true }).count(), commentsEnabled ? 1 : 0, configuration);
           }

@@ -259,7 +259,7 @@
   {/if}
   {#if publishedUrl}
     <Alert tone="success" title={$translate('Page publiée.', 'Page published.')}>
-      <Link href={publishedUrl}>{$translate('Ouvrir la page', 'Open page')}</Link>
+      <Link href={publishedUrl} aria-label={$translate('Ouvrir la page', 'Open page')}>{$translate('Ouvrir', 'Open')}</Link>
     </Alert>
   {/if}
   {#if listError}

@@ -133,7 +133,7 @@
   {/if}
   <div class="page-tools">
     {#if primary}
-      <Tooltip content={action}>
+      <Tooltip content={primary === 'access' ? $translate('Accès', 'Access') : action}>
         <IconButton variant="secondary" aria-label={action + ', ' + entry.title} aria-haspopup="dialog"
           disabled={busy} onclick={(event) => onprimary(event.currentTarget)}>
           {#if primary === 'access'}<Users size={16} aria-hidden="true" />{:else if primary === 'new'}<Plus size={16} aria-hidden="true" />{:else}<History size={16} aria-hidden="true" />{/if}

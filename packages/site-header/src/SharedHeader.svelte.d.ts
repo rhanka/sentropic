@@ -3,7 +3,7 @@ import type { MenuActionItem } from '@sentropic/design-system-svelte';
 import type { User } from '@lucide/svelte';
 
 export type HeaderLocale = 'fr' | 'en';
-export type HeaderAction = MenuActionItem & { onclick: () => void; busy?: boolean; keepOpen?: boolean };
+export type HeaderAction = MenuActionItem & { onclick: () => void; busy?: boolean; keepOpen?: boolean; accessibleName?: string; explanation?: string };
 export interface HeaderService {
   label: string;
   icon: typeof User;
@@ -24,6 +24,7 @@ export interface HeaderService {
   pin?: boolean;
   onclick?: (event?: MouseEvent) => void;
   items?: HeaderAction[];
+  itemGroup?: { label: string; items: HeaderAction[] };
 }
 
 export interface SharedHeaderProps {

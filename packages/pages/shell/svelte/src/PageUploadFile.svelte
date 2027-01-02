@@ -11,6 +11,7 @@
 </script>
 
 <script lang="ts">
+  import { createAttachmentKey } from 'svelte/attachments';
   import { tick } from 'svelte';
   import { FileUploader } from '@sentropic/design-system-svelte';
   import { translate } from './locale.ts';
@@ -19,6 +20,14 @@
   const uploaderId = $props.id();
   const file = $derived(files[0]);
   const error = $derived(uploadFileError(file));
+
+  const namePicker = {
+    [createAttachmentKey()]: (field: HTMLElement) => {
+      $effect(() => {
+        field.querySelector('.st-fileUploader__trigger')?.setAttribute('aria-label', $translate('Choisir un fichier', 'Choose a file'));
+      });
+    },
+  };
 
   async function focusFileControl(next: File[]) {
     await tick();
@@ -35,7 +44,8 @@
   bind:files
   items={file ? [{ file, status: busy ? 'uploading' : 'idle' }] : []}
   disabled={busy}
-  triggerLabel={$translate('Choisir un fichier', 'Choose a file')}
+  triggerLabel={$translate('Choisir', 'Choose')}
+  {...namePicker}
   dropzoneLabel={$translate('ou glisse-le ici', 'or drop it here')}
   removeLabel={(name) => $translate(`Retirer ${name}`, `Remove ${name}`)}
   helperText={$translate('64 Mo maximum. Le ZIP doit contenir un index.html à la racine (120 fichiers au plus, 32 Mo par fichier).', '64 MB maximum. ZIPs need an index.html at the root (up to 120 files, 32 MB per file).')}

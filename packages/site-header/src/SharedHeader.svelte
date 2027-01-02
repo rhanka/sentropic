@@ -51,7 +51,10 @@
   ));
   const accountItems = $derived<HeaderAction[]>(accountName
     ? [
-        ...(onStop ? [{ value: 'stop', label: t('Couper Remote', 'Disconnect Remote'), icon: Power,
+        ...(onStop ? [{ value: 'stop', label: t('Couper', 'Disconnect'), icon: Power,
+          accessibleName: t('Couper Remote', 'Disconnect Remote'),
+          explanation: t('Coupe l’accès distant ici. Pour rouvrir, il faudra ta passkey.',
+            'Cuts remote access here. To reopen it, you will need your passkey.'),
           busy: stopPending, onclick: onStop }] : []),
         { value: 'logout', label: t('Se déconnecter', 'Sign out'), icon: LogOut, busy: signingOut, keepOpen: product === 'Remote', disabled: signingOut, onclick: signOut },
       ]

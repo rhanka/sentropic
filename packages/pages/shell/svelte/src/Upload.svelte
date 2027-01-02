@@ -121,15 +121,17 @@
       <Input label="Pages link" type="url" value={publishedUrl} readonly />
       <div class="page-actions">
         <Button variant="secondary" onclick={copyLink}>Copy Pages link</Button>
-        <Link href={publishedUrl}>Open published page</Link>
+        <Link href={publishedUrl} aria-label={$translate('Ouvrir la page publiée', 'Open published page')}>{$translate('Ouvrir', 'Open')}</Link>
       </div>
       {#if copied}<Alert tone="success" title="Link copied." />{/if}
     </Card>
   {:else if scope}
     <Card class="panel">
-      <h2>Upload files</h2>
+      <h2>{$translate('Page d’envoi des fichiers', 'File upload page')}</h2>
       <div class="page-actions">
-        <Link href={uploadUrl} target="_blank" rel="noopener">Open upload page</Link>
+        <Link href={uploadUrl} target="_blank" rel="noopener" aria-label={$translate('Ouvrir la page d’envoi', 'Open upload page')}>
+          {$translate('Ouvrir', 'Open')}
+        </Link>
         <Button variant="secondary" onclick={review} disabled={busy}>Review files</Button>
       </div>
       {#if assets}
@@ -140,7 +142,7 @@
     </Card>
   {:else if account?.approved && workspaces.length}
     <Card class="panel">
-      <h2>Publish a page</h2>
+      <h2>{$translate('Préparer l’envoi des fichiers', 'Prepare the file upload')}</h2>
       <form class="field-stack" onsubmit={prepare}>
         <label>Workspace
           <select class="native-control" bind:value={workspaceRef} required>
@@ -151,7 +153,9 @@
           </select>
         </label>
         <Input label="Title" bind:value={title} required />
-        <Button type="submit" disabled={busy || !workspaceRef || !title.trim()}>Prepare upload</Button>
+        <Button type="submit" aria-label={$translate('Préparer l’envoi', 'Prepare upload')} disabled={busy || !workspaceRef || !title.trim()}>
+          {$translate('Préparer', 'Prepare')}
+        </Button>
       </form>
     </Card>
   {:else if loaded}

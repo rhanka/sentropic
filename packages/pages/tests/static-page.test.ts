@@ -115,10 +115,10 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
       assert.match(site!.headers()['content-security-policy'], /connect-src 'self'; frame-src 'none'/);
       await upload.getByLabel('Workspace').selectOption('workspace-publisher');
       await upload.getByLabel('Title').fill(title);
-      await upload.getByRole('button', { name: 'Prepare upload' }).click();
+      await upload.getByRole('button', { name: /^(Prepare upload|Préparer l’envoi)$/ }).click();
       const [staging] = await Promise.all([
         publisher.waitForEvent('page'),
-        upload.getByRole('link', { name: 'Open upload page' }).click(),
+        upload.getByRole('link', { name: /^(Open upload page|Ouvrir la page d’envoi)$/ }).click(),
       ]);
       assert.equal(await staging.evaluate(() => window.opener), null);
       assert.equal(new URL(staging.url()).origin, hosts.site);
@@ -132,7 +132,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
         assert.equal(hosts.stagedWrites, 0);
         await stageFiles({ name: 'notes.html', mimeType: 'text/html', buffer: Buffer.from('<p>Draft</p>') });
         await staging.getByText('Uploaded notes.html').waitFor();
-        await upload.getByRole('button', { name: 'Review', exact: true }).click();
+        await upload.getByRole('button', { name: 'Review files', exact: true }).click();
         await upload.getByText('Add index.html before publishing.').waitFor();
         assert.equal(await upload.getByRole('button', { name: 'Publish page' }).isDisabled(), true);
         assert.equal(hosts.releases.size, 0);
@@ -143,7 +143,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
       await staging.getByText('Uploaded index.html').waitFor();
       const uploadPath = new URL(staging.url()).pathname;
       await staging.close();
-      await upload.getByRole('button', { name: 'Review', exact: true }).click();
+      await upload.getByRole('button', { name: 'Review files', exact: true }).click();
       await upload.getByRole('listitem').filter({ hasText: 'index.html' }).waitFor();
       await upload.getByRole('button', { name: 'Publish page' }).click();
       await upload.getByRole('button', { name: 'Copy Pages link' }).click();
@@ -151,7 +151,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
       const link = await upload.evaluate(() => navigator.clipboard.readText());
       const artifactId = new URL(link).hostname.split('.')[0];
       assert.equal(link, `${hosts.pageOrigin(artifactId)}/`);
-      assert.equal((await upload.getByRole('link', { name: 'Open published page' }).getAttribute('href')), link);
+      assert.equal((await upload.getByRole('link', { name: /^(Open published page|Ouvrir la page publiée)$/ }).getAttribute('href')), link);
       assert.deepEqual(hosts.releases.get(artifactId)?.files.get('index.html')?.bytes, bytes);
 
       const raw = hosts.rawOrigin(artifactId);
