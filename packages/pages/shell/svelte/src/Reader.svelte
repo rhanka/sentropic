@@ -1,5 +1,6 @@
 <script lang="ts">
   import ReviewCapture from './selection/ReviewCapture.svelte';
+  import { numberReaderComments } from './reader-thread-numbers.ts';
   import DialogActions from './DialogActions.svelte';
   import { onMount, setContext, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
@@ -106,6 +107,9 @@
   let commentsFailed = $state(false);
   // A listing arrived: only then may the panel say that there is no comment.
   let commentsListed = $state(false);
+  let bulkLoading = $state(false);
+  let listingComplete = $state(false);
+  const numberedComments = $derived(numberReaderComments(comments, listingComplete));
   // Asks for the comments again after a failure (the button of the message).
   let retryComments = $state<() => Promise<void>>();
   let commentsRetrying = $state(false);
@@ -182,7 +186,7 @@
   $effect(() => {
     let next: number | null | 'unavailable' = null;
     if (commentsFailed) next = 'unavailable';
-    else if (commentsSettled) {
+    else if (commentsSettled && !bulkLoading) {
       const seen = new Set<string>();
       for (const row of comments) {
         if (row.state === 'open') seen.add(row.threadId);
@@ -193,12 +197,12 @@
   });
   $effect(() => {
     if (reviewMode === 'review' || !contextDone) return;
-    if (commentsClient && !commentsSettled) return;
+    if (commentsClient && !commentsSettled && !commentsListed) return;
     if (!layerSource && comments.length > 0) return;
     const generation = reviewGeneration;
     void tick().then(() => {
       if (disposed || generation !== reviewGeneration || reviewMode === 'review' || !contextDone) return;
-      if ((commentsClient && !commentsSettled) || (!layerSource && comments.length > 0)) return;
+      if ((commentsClient && !commentsSettled && !commentsListed) || (!layerSource && comments.length > 0)) return;
       reviewMode = 'review';
     });
   });
@@ -593,6 +597,8 @@
     commentsSettled = false;
     commentsFailed = false;
     commentsListed = false;
+    listingComplete = false;
+    bulkLoading = false;
     retryComments = undefined;
     commentsRetrying = false;
     commentsWait.end();
@@ -617,6 +623,8 @@
     reviewAccess = undefined;
     comments = [];
     commentsListed = false;
+    listingComplete = false;
+    bulkLoading = false;
     activeId = null;
     if (personTransition(account?.person, personAtOpen).forgetRetry) retryDrafts.clear();
   }
@@ -664,12 +672,20 @@
     const uncertain = writeUncertain;
     const awaited = () => !disposed && generation === reviewGeneration && turn === lastListing;
     expectComments(reloadComments);
+    listingComplete = false;
+    bulkLoading = client.context.bulkRead === true;
+    if (bulkLoading) {
+      commentError = '';
+      commentErrorSignIn = false;
+      commentsFailed = false;
+      retryComments = undefined;
+    }
     try {
       let partial = false;
-      const rows = await client.list(awaited, () => { if (awaited()) commentsWait.answered(); }, () => { partial = true; });
-      if (awaited()) {
+      const show = (rows: ReaderRow[], retain: boolean, approved = false) => {
+        if (!awaited()) return;
         const known = new Map(comments.map(row => [row.id, row]));
-        if (afterApproval || rows.some(row => {
+        if (approved || rows.some(row => {
           if (row.origin !== 'ai' && row.origin !== 'ai_approved') return false;
           const before = known.get(row.id);
           return before?.revision !== row.revision || before?.origin !== row.origin;
@@ -677,8 +693,15 @@
           drafts.markKept();
           keptDraftVersion++;
         }
-        comments = rows;
+        for (const row of rows) known.set(row.id, row);
+        comments = retain ? [...known.values()] : rows;
         commentsListed = true;
+      };
+      const rows = await client.list(awaited, () => { if (awaited()) commentsWait.answered(); }, () => { partial = true; },
+        available => { if (available.length) show(available, true); });
+      if (awaited()) {
+        show(rows, partial, afterApproval);
+        listingComplete = !partial;
         commentsFailed = partial;
         commentError = partial ? get(translate)('Certains commentaires n’ont pas pu être chargés.', 'Some comments could not be loaded.') : '';
         commentErrorSignIn = false;
@@ -699,6 +722,7 @@
       if (awaited()) {
         commentsWait.end();
         commentsSettled = true;
+        bulkLoading = false;
       }
     }
   }
@@ -804,14 +828,18 @@
   }
 
   function updateComments(update: UpdateComments) {
-    const current = commentsListed && !commentsFailed && !commentsWait.running() && !writeUncertain;
+    const current = listingComplete && !commentsWait.running() && !writeUncertain;
     lastListing++;
     commentsWait.end();
+    listingComplete = current;
     comments = update(comments);
     return current;
   }
 
   function appendComment(row: ReaderRow) {
+    if (row.threadRegisteredAt === undefined && !comments.some(item => item.threadId === row.threadId)) {
+      listingComplete = false;
+    }
     return updateComments(rows => [...rows.filter(item => item.id !== row.id), row]);
   }
 
@@ -1279,6 +1307,9 @@
               {/if}
             {/snippet}
           </Alert>
+        {:else if bulkLoading && panelOpen}
+          <Alert class="reader-error" tone="info"
+            title={$translate('Chargement des commentaires en cours…', 'Still loading comments…')} />
         {/if}
         {#snippet readerComposer(context: CommentLayerComposerContext)}
           <CommentComposer bind:this={composer}
@@ -1292,7 +1323,7 @@
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
           {drafts} {keptDraftVersion} retries={retryDrafts} bind:parked bind:orphans bind:focusKey {writing}
-          {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
+          comments={numberedComments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
           follow={followState} {setFollowStopped}
           {closePanel} {rememberPin} {startLegacyCapture} {pageOnly} onReady={() => { selectionFailed = false; agentPresence.noteHandshake(); }}>
           {#snippet children(source,overlay)}
@@ -1301,7 +1332,7 @@
               {@render overlay()}
             {/snippet}
             <CommentLayer bind:this={layer} class="review-layer" mode={reviewMode} frame={reviewedFrame}
-              anchorSource={source} {comments} {labels} target={{ kind: 'artifact', id: pageId }} artifactVersion={version}
+              anchorSource={source} comments={numberedComments} {labels} target={{ kind: 'artifact', id: pageId }} artifactVersion={version}
               {currentUser} formatAnchorLabel={readerAnchorLabel}
               canComment={canWrite} activeThreadId={activeId} panelOpen={panelOpen && panelReady && !capture?.drafting()} composer={readerComposer}
               onPanelClose={closePanel}
