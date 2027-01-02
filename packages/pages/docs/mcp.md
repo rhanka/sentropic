@@ -266,13 +266,14 @@ To open a private page, the owner clicks once in a browser:
 
 ## Comments of a page
 
-An agent signed in as the page owner works on the comments with five tools.
+An agent signed in as the page owner works on the comments with six tools.
 They act with the rights of the signed-in account; anyone else, and an unknown
 page, get the same `not_found`.
 
 | Tool | Scope | What it does |
 | --- | --- | --- |
 | `artifacts_comments_list` | `pages:artifacts:read` | All comments, 100 at most per call. Call again with `nextCursor` while `hasMore` is true. |
+| `artifacts_comments_create` | `pages:artifacts:write` | Starts 1 to 25 threads on a page you own. Each comment can target a verified element, declare an anchor for the reader, or address the whole page. |
 | `artifacts_comments_reply` | `pages:artifacts:write` | Answers a thread (`threadId`, `body` up to 8192 bytes, `idempotencyKey`, and `seen` while the thread waits). |
 | `artifacts_comments_close` | `pages:artifacts:write` | Closes a thread (`seen` while it waits). Its comments stay readable. |
 | `artifacts_comments_reopen` | `pages:artifacts:write` | Reopens a closed thread. |
@@ -323,6 +324,73 @@ page, get the same `not_found`.
   `GET /api/comments/<pageId>/export?format=json` with a site session. The
   file holds at most 5,000 comments and says `truncated` when older ones were
   left out.
+
+
+### Start threads
+
+Send `artifactId`, a nonblank `idempotencyKey` (up to 256 characters), and an
+ordered `comments` array, for example:
+
+```json
+{
+  "artifactId": "11111111-1111-4111-8111-111111111111",
+  "idempotencyKey": "review-1",
+  "comments": [
+    { "text": "Please review this page." },
+    {
+      "text": "Check the figures in this section.",
+      "target": { "id": "summary", "role": "heading", "text": "Summary" }
+    }
+  ]
+}
+```
+
+Each `text` must be nonblank and at most 8192 UTF-8 bytes. Omit `target` for a
+whole-page comment. For an element, use its HTML `id`, reader role (for
+example, `heading` or `paragraph`), and the label the reader compares. Trim
+the label, collapse whitespace and take its first 256 UTF-16 code units.
+Selection binds to the published version used by the call. For verified
+targets, an absent element or changed role or label gives `target_not_found`.
+A repeated HTML id gives `target_ambiguous`, even if the labels differ.
+
+By default, element targeting verifies static UTF-8 HTML up to 256 KiB. It supports
+visible blocks with text and inline markup. A stylesheet, executable script,
+or target that needs browser layout to verify returns `target_unverifiable`.
+The tool validates all targets before writing any thread. A release change
+detected before the first write returns `page_changed`. These refusals never
+turn a targeted comment into a whole-page comment. Target errors identify the
+zero-based position in `comments`.
+
+For a styled page or an element that a script creates after loading, set
+`"mode": "declared"` inside `target`, alongside `id`, `role`, and `text`.
+The server checks the anchor's form, including the ID (1 to 160 characters
+without whitespace), role (a reader role or a supported ARIA role), and label
+(up to 256 UTF-16 code units). The reader places a pin when it finds a unique
+match. If the target never matches, the thread stays in the comment list.
+
+Success returns `items` in input order with `threadId`, `commentId`, and
+`targetStatus` for each comment. The status is `page` for a whole-page comment,
+`verified` for a server-verified target, or `declared` when placement is left
+to the reader. Created comments use `origin: ai` and `via: pages-mcp`.
+Retry the identical batch with the same key after a lost answer or temporary
+failure. The store resumes any remaining writes against the originally
+accepted version and returns the same IDs. A different batch under the same
+key returns `conflict`.
+
+Each Pages instance admits ten creation attempts per signed-in account in a
+60-second window, including retries, and up to two batches at once.
+`rate_limited` and `comments_busy` return a `retryAfter` in seconds.
+
+#### Déclarer un repère
+
+Pour une page avec des feuilles de style ou un élément créé par un script,
+ajoutez `"mode": "declared"` dans `target` avec `id`, `role` et `text`.
+Le serveur valide la forme du repère et le lecteur place le commentaire
+s’il trouve une correspondance unique. Si le repère reste introuvable,
+le fil reste visible dans la liste des commentaires. Sans `mode`, le serveur
+vérifie la cible dans le HTML publié. Sans `target`, le commentaire porte sur
+toute la page. Chaque résultat indique `targetStatus` (`declared` pour un
+repère déclaré, `verified` pour un repère vérifié, `page` pour la page entière).
 
 ## Refresh and restart
 
