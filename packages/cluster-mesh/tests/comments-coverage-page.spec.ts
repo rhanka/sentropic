@@ -1,0 +1,98 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
+import { commentsImportDataEffects } from '../src/comments/import-effects.js';
+import { conformanceBody, conformanceProvenance, conformanceResource, conformanceTarget } from '../assets/storage/comments/oracle/conformance.mjs';
+import { coverageDepths, explainCoverage, watchCoveragePage } from './storage/comments-coverage-probe.js';
+import { commentsHost } from './storage/comments-host.js';
+import { pgEnabled } from './storage/pg-driver.js';
+
+describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () => {
+  let host: Awaited<ReturnType<typeof commentsHost>>;
+  beforeAll(async () => { host = await commentsHost(); });
+  afterAll(async () => { await host?.fixture.close(); });
+
+  for (let start = 0; start < 120; start += 30) {
+    beforeAll(async () => {
+      const { bound, capacity, scope } = host;
+      const resource = conformanceResource(scope, 'coverage-page');
+      for (let offset = start; offset < start + 30; offset += 5) {
+        const groups = Array.from({ length: 5 }, (_, i) => {
+          const threadId = `thread-${offset + i}`;
+          const thread = createThreadStructureRevision(null, {
+            scope, threadId, trigger: 'initial-registration', primary: conformanceTarget(resource),
+            annotationId: null, provenance: conformanceProvenance(),
+          }, capacity);
+          const originalId = `${threadId}-0`;
+          const comments = Array.from({ length: 4 }, (_, j) => ({
+            scope, commentId: `${threadId}-${j}`, threadId, parentCommentId: j === 0 ? null : originalId,
+            structureRevision: { id: threadId, hash: thread.hash }, annotationPin: null,
+            body: conformanceBody(`comment ${j}`), provenance: conformanceProvenance(),
+          }));
+          const revisions = comments.map((input) => createCommentRevision(null, input, capacity));
+          const edit = createCommentRevision(revisions[1]!, {
+            ...comments[1]!, body: conformanceBody('edited reply'),
+          }, capacity);
+          return { records: [thread, ...revisions], edit };
+        });
+        await bound.commitAtomic(commentsImportDataEffects(groups.flatMap(({ records }) => records)));
+        await bound.commitAtomic(commentsImportDataEffects(groups.map(({ edit }) => edit)));
+      }
+    });
+  }
+
+  it('compares the same resource and thread reads with the original coverage SQL', async () => {
+    const { fixture, scope, grant, module } = host;
+    const resource = conformanceResource(scope, 'coverage-page');
+    // Match the Pages bulk endpoint's listing limit, child limits and waves of three.
+    const read = () => module.withContext(grant, async () => {
+      const listing = await module.services.listByResource({ scope, resource, page: { limit: 24, cursor: null } });
+      const ids = listing.records.flatMap((r) => r.kind === 'thread-structure-revision' ? [r.threadId] : []);
+      const threads = [];
+      for (let i = 0; i < ids.length; i += 3) {
+        threads.push(...await Promise.all(ids.slice(i, i + 3).map(async (threadId) => {
+          const comments = await module.services.listThreadComments({ scope, threadId, page: { limit: 8, cursor: null } });
+          await module.services.targets({ scope, selection: { kind: 'thread-structure-revisions', threadId }, capability: 'read' });
+          const lifecycle = await module.services.read({ scope,
+            selection: { kind: 'lifecycle-events', objectKind: 'thread', objectId: threadId },
+            page: { limit: 16, cursor: null },
+          });
+          return { threadId, comments, lifecycle };
+        })));
+      }
+      return { listing, threads };
+    });
+
+    const measure = watchCoveragePage(fixture.options.driver, fixture.name);
+    const old = await measure(true, true, read);
+    const updated = await measure(false, true, read);
+    expect(updated.page).toEqual(old.page);
+    expect(updated.page.threads).toHaveLength(24);
+    expect(updated.page.listing.nextCursor).not.toBeNull();
+    for (const { comments } of updated.page.threads) {
+      expect(comments?.records).toHaveLength(4);
+      expect(comments?.records.some((record) => record.kind === 'comment-revision' && record.body.text === 'edited reply')).toBe(true);
+    }
+    const timings = { before: [] as number[], after: [] as number[] };
+    for (const before of [true, false, false, true]) {
+      const { ms } = await measure(before, false, read);
+      timings[before ? 'before' : 'after'].push(Number(ms.toFixed(2)));
+    }
+    const explain = (statements: typeof old.coverage) =>
+      fixture.tx.run(true, (session) => explainCoverage(session, fixture.name, statements));
+    const plans = { before: await explain(old.coverage), after: await explain(updated.coverage) };
+    const depths = await fixture.tx.run(true, (session) => coverageDepths(session, fixture.name, old.coverage));
+    const metrics = (page: typeof old, plan: typeof plans.before) => ({
+      sql: page.sql, coverageQueries: page.coverage.length, mapGet: page.mapGet,
+      coverageMs: plan.coverageMs, coverageMapGet: plan.coverageMapGet,
+    });
+    console.log('COVERAGE_BULK', JSON.stringify({ depths, timings, before: metrics(old, plans.before), after: metrics(updated, plans.after) }));
+    for (const [version, { samples }] of Object.entries(plans))
+      console.log(`COVERAGE_EXPLAIN ${version} (resource, then thread)\n${samples.map((lines) => lines.join('\n')).join('\n\n')}`);
+    expect(depths).toEqual({ 1: 120, 2: 120, 3: 96 });
+    expect(old.coverage).toHaveLength(25);
+    expect(updated.coverage).toHaveLength(25);
+    expect(plans.before.coverageMapGet).toBe(1008);
+    expect(plans.after.coverageMapGet).toBe(792);
+    expect(updated.mapGet).toBeLessThan(old.mapGet);
+  });
+});
