@@ -19,6 +19,7 @@ import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx 
 import { createKeyMutex } from '@sentropic/artifacts/server/ports';
 import { monotonicClock, type PageWrites } from './page-writes.ts';
 import type { FollowDisplay } from '../v1/follow-service.ts';
+import { createArtifactThreads, createCommentAdmission, type ArtifactCreateCommand, type ArtifactCreateResult } from './artifact-create.ts';
 import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION, originOf, sameCommentText } from '../../core/src/review/origin.ts';
 
 export const personMark = (principal: string) =>
@@ -121,6 +122,8 @@ type CommentsAuthority<Actor> = {
   openTrusted?(actor: Actor, pageId: string, write?: boolean): Promise<CommentsPage | null>;
   /** Page context of a stored account with no sign-in at all (the follow reading). Reads only. */
   openAsPrincipal?(principal: string, pageId: string): Promise<CommentsPage | null>;
+  readCommentHtml?(pageId: string, releaseId: string, principal: string, signal?: AbortSignal): Promise<string | undefined>;
+  currentCommentRelease?(actor: Actor, pageId: string): Promise<string | undefined>;
 };
 
 /** One visible comment as the publisher read path reports it. */
@@ -235,6 +238,7 @@ export interface PagesComments<Actor> {
   readonly listArtifactCommentsAsPrincipal: (principal: string, pageId: string, signal?: AbortSignal) => Promise<ArtifactCommentsRead | null>;
   /** Answer, close or reopen a thread as the owner of the page. null = no access. */
   readonly writeArtifactThread: (actor: Actor, pageId: string, command: ArtifactThreadCommand) => Promise<ArtifactThreadResult | null>;
+  readonly createArtifactComments?: (actor: Actor, pageId: string, command: ArtifactCreateCommand, signal?: AbortSignal) => Promise<ArtifactCreateResult>;
   readonly close: () => Promise<void>;
 }
 
@@ -332,6 +336,7 @@ export function openPagesComments<Actor>(
   const readGate = createReadGate();
   // All comment writes of a page pass one after the other, from a browser or an AI.
   const writeQueue = createKeyMutex();
+  const admitCreate = createCommentAdmission(() => clock.now());
   function open() {
     return opened ??= initialize().catch((error) => {
       opened = undefined;
@@ -343,7 +348,7 @@ export function openPagesComments<Actor>(
   // `/context` and `/labels` answer without it and are never gated; writes and the export return above.
   const storeTail = (tail: string) => tail === '/threads/by-resource' || threadCommentsTail.test(tail) ||
     readPath.test(tail) || lifecyclePath.test(tail);
-  return { enabled: true, get opened() { return open(); }, close, listArtifactComments, listArtifactCommentsAsPrincipal, writeArtifactThread, route: async (request, actor) => {
+  return { enabled: true, get opened() { return open(); }, close, listArtifactComments, listArtifactCommentsAsPrincipal, writeArtifactThread, createArtifactComments, route: async (request, actor) => {
     if (actor === null) return Response.json({ code: 'unauthorized' }, { status: 401 });
     const [, pageId, tail = '/'] = mountPath.exec(request.path) ?? [];
     if (!pageId) return commentsMissing();
@@ -408,6 +413,7 @@ export function openPagesComments<Actor>(
     return page.withContext(() => readAll(page.principal, client, (signal) => readComments(page, authority, signal)));
   }
 
+  // Creation and replies both write under the same page grant and audit path.
   async function writeArtifactThread(actor: Actor, pageId: string, command: ArtifactThreadCommand): Promise<ArtifactThreadResult | null> {
     if (readOnly) throw new Error('pages_read_only');
     const page = await authority?.openTrusted?.(actor, pageId, true);
@@ -481,6 +487,39 @@ export function openPagesComments<Actor>(
     }));
   }
 
+  async function createArtifactComments(actor: Actor, pageId: string, command: ArtifactCreateCommand, signal?: AbortSignal): Promise<ArtifactCreateResult> {
+    if (readOnly) throw new Error('pages_read_only');
+    const page = await authority?.openTrusted?.(actor, pageId, true);
+    if (!page || !authority?.currentCommentRelease) return { ok: false, code: 'not_found' };
+    return admitCreate(page.principal, () => writeQueue.runSerialized(pageId, () => page.withContext(async () => {
+      signal?.throwIfAborted();
+      const { withGrant, pinReader } = storeOf(page);
+      return createArtifactThreads(page, command, {
+        async firstAnnotation(id) {
+          const record = await pinReader.readAnnotationHead(id).catch((error: { code?: string }) => {
+            if (error.code === 'denied' || error.code === 'not-found') return null;
+            throw error;
+          });
+          const visual = record?.visualAnchors[0];
+          if (visual && isDeepStrictEqual(record.primary.resource, page.resource))
+            return { releaseId: visual.anchor.renderVersion, digest: visual.frame.digest };
+        },
+        html: async (releaseId) => authority.readCommentHtml?.(pageId, releaseId, page.principal, signal),
+        current: () => authority.currentCommentRelease!(actor, pageId),
+        async post(tail, key, content) {
+          const response = await withGrant(tail === '/annotations' ? 'revise' : 'comment',
+            (runtime, grant) => runtime.fetch(grant, new Request('http://comments.internal' + tail, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ scope: page.scope, content, decisionRef: '', idempotencyKey: 'mcp-create:' + key,
+                expected: { kind: 'creation', aggregateVersion: 0 } }),
+            })));
+          if (response?.status === 409) return null;
+          if (!response?.ok) throw new Error('Comments creation failed', { cause: response?.status });
+          return await response.json() as { hash: string };
+        },
+      });
+    })));
+  }
   /** Display names of the authors. A name the page no longer knows, or that is an address, becomes « Membre 1 », « Membre 2 »… */
   async function authorNames(pageId: string, authority: CommentsAuthority<Actor>, rows: readonly ArtifactCommentRow[],
     signal: AbortSignal) {
