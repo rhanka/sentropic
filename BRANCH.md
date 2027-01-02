@@ -16,6 +16,8 @@
   - `packages/pages/shell/svelte/src/reader-comments.ts`
   - `packages/pages/shell/svelte/src/Reader.svelte`
   - `packages/pages/tests/comments-bulk-read.test.ts`
+  - `packages/pages/tests/comments-approve.test.ts`
+  - `packages/pages/tests/comments-config.test.ts`
   - `packages/pages/tests/comments-listings.test.ts`
   - `packages/pages/tests/kept-comments-browser.test.ts`
   - `packages/pages/tests/reader-comments-late.test.ts`
@@ -56,5 +58,6 @@
   - [x] Exercise partial failure and retry in `reader-comments-late.test.ts`.
   - [x] Count bulk relists in the existing kept-comments receipt test.
 - [ ] **Lot 3 — Final validation**
+  - [x] Exercise approval reloads through the bulk endpoint and verify that legacy and frozen v0 retain their comment read contract.
   - [ ] Run Pages typecheck, lint, and Pages tests including PostgreSQL coverage.
   - [ ] Open the draft PR and record CI status.

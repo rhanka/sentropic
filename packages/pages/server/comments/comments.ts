@@ -734,8 +734,9 @@ export function openPagesComments<Actor>(
       return Response.json({ scope, resource, principal, canComment: canComment && !readOnly,
         ...(artifactAuthority && { canModerate: page.canModerate === true && !readOnly }),
         ...(artifactAuthority && { follow: followDisplay }),
+        ...(artifactAuthority && { bulkRead: true }),
         ...(isOwner && followDisplay && pageWrites ? { writes: pageWrites.mark(page.pageId) } : {}),
-        releaseId, bodyCodec: BODY_CODEC, attribution: ATTRIBUTION, lifecycle: artifactAuthority, bulkRead: true });
+        releaseId, bodyCodec: BODY_CODEC, attribution: ATTRIBUTION, lifecycle: artifactAuthority });
     }
     if (artifactAuthority && req.method === 'POST' && tail === '/follow') {
       if (query) return invalid();
@@ -760,7 +761,7 @@ export function openPagesComments<Actor>(
       const format = /^\?format=(json|markdown)$/.exec(query)?.[1] as ExportFormat | undefined;
       return format ? exportComments(origin, format, page, authority, signal) : invalid();
     }
-    const bulkRead = req.method === 'GET' && tail === THREADS_BULK_TAIL;
+    const bulkRead = artifactAuthority && req.method === 'GET' && tail === THREADS_BULK_TAIL;
     const read = req.method === 'GET' ? readPath.exec(tail) : null;
     const creation = req.method === 'POST' ? creations.get(tail) : undefined;
     // Issue #1141: thread lifecycle (close = archive, reopen = restore) is exposed
