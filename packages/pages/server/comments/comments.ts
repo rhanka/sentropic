@@ -8,7 +8,7 @@ import type { CapacityDescriptor } from '@sentropic/comments';
 import { COMMENTS_LAYOUT, applyCommentsMigrations, commentsHostHistory } from './migrate.ts';
 import { createCommentsPgDriver } from './driver.ts';
 import type { ListingPage, ListingReader } from './assemble.ts';
-import { BULK_RESOURCE_LIMIT, THREADS_BULK_TAIL, bulkCommentsPage } from './bulk-read.ts';
+import { BULK_RESOURCE_LIMIT, THREADS_BULK_TAIL, bulkCommentsPage, projectLifecycle } from './bulk-read.ts';
 import { EXPORT_FORMATS, commentsJson, commentsMarkdown, hasHiddenChars, type ExportFormat } from './export.ts';
 import { CommentsReadError, createReadBudget } from './read-budget.ts';
 import { commentPages } from './read.ts';
@@ -714,7 +714,7 @@ export function openPagesComments<Actor>(
       }));
       signal?.throwIfAborted();
       const lifecycle = await tolerateFailure(() => threadLifecycle(module, page, threadId, { limit: 16, cursor: null }));
-      return { threadId, comments, lifecycle };
+      return { threadId, comments, lifecycle: lifecycle && projectLifecycle(lifecycle) };
     })), signal);
     return Response.json(bulk);
   }

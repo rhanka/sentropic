@@ -27,7 +27,7 @@ import { get } from 'svelte/store';
 import { decodeAnchor, resolveAuthorshipFromFallback, type Comment, type CommentState, type ReviewComment } from '@sentropic/design-system-review-core';
 import type { CommentLayerCreatePayload } from '@sentropic/design-system-svelte';
 import { fetchThreads, type AssembledThread, type ListingPage, type ListingReader } from '../../../server/comments/assemble.ts';
-import { THREADS_BULK_TAIL, type BulkCommentsPage, type BulkThreadPage } from '../../../server/comments/bulk-read.ts';
+import { THREADS_BULK_TAIL, projectLifecycle, type BulkCommentsPage, type BulkThreadPage, type LifecyclePage } from '../../../server/comments/bulk-read.ts';
 import { approvalOf, originOf, type CommentApproval, type CommentOrigin } from '../../../core/src/review/origin.ts';
 import { translate } from './locale.ts';
 import type { FollowWrites, ReaderFollowState } from './reader-follow.ts';
@@ -236,7 +236,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // to exhaustion, then derive the closed flag and the head hash the next
   // close/reopen must pin its `expected` to. Unknown actions leave the prior
   // state; tombstoned threads read closed.
-  async function readLifecycle(threadId: string, answered: () => void, initial?: ListingPage): Promise<{ closed: boolean; head: string | null }> {
+  async function readLifecycle(threadId: string, answered: () => void, initial?: LifecyclePage): Promise<{ closed: boolean; head: string | null }> {
     let closed = false;
     let head: string | null = null;
     const seen = new Set<string>();
@@ -244,19 +244,19 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     for (;;) {
       const params = new URLSearchParams({ limit: '100' });
       if (cursor) params.set('cursor', cursor);
-      const page = initial ?? await expectOk<ListingPage>(await request(`/threads/${encodeURIComponent(threadId)}/lifecycle?${params}`));
-      if (!initial) answered();
-      initial = undefined;
-      if (!page || !Array.isArray(page.records)) throw new CommentsRequestError(503);
-      for (const record of page.records) {
-        if (!record || record.kind !== 'lifecycle-event') continue;
-        if (typeof record.hash === 'string' && record.hash.length > 0) head = record.hash;
-        if (record.action === 'archive' || record.action === 'tombstone') closed = true;
-        else if (record.action === 'restore') closed = false;
+      let state = initial;
+      if (!state) {
+        const page = await expectOk<ListingPage>(await request(`/threads/${encodeURIComponent(threadId)}/lifecycle?${params}`));
+        answered();
+        if (!page || !Array.isArray(page.records)) throw new CommentsRequestError(503);
+        state = projectLifecycle(page);
       }
-      if (page.nextCursor === null || typeof page.nextCursor !== 'string' || seen.has(page.nextCursor)) break;
-      seen.add(page.nextCursor);
-      cursor = page.nextCursor;
+      initial = undefined;
+      closed = state.closed ?? closed;
+      head = state.head ?? head;
+      if (typeof state.nextCursor !== 'string' || seen.has(state.nextCursor)) break;
+      seen.add(state.nextCursor);
+      cursor = state.nextCursor;
     }
     return { closed, head };
   }
