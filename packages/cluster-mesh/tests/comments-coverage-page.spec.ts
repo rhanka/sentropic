@@ -108,7 +108,7 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
     }
     const totals = ({ sql, mapGet, breakdown }: typeof bulk) => ({ sql, mapGet, breakdown });
     console.log('COMMENTS_PAGE_BATCH', JSON.stringify({ pageMs, before: totals(updated), after: totals(bulk) }));
-    expect(bulk.sql).toBeLessThan(100);
+    expect(bulk.sql).toBeLessThanOrEqual(32);
     expect(bulk.mapGet).toBeLessThan(updated.mapGet);
     resourceCursor = updated.page.listing.nextCursor;
     expect(await readBulk()).toEqual(await read());

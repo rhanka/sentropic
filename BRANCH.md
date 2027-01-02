@@ -82,4 +82,5 @@
   - [x] Order batched SQL rows by the keys used by each paginated or positional reader.
   - [x] Finish authority checks and settle queued batch statements before returning a bulk page.
   - [x] Withhold child data on final authority denial and abort ambient completion on later revocation.
+  - [x] Keep the measured 24-thread page within 32 SQL statements in CI.
   - [ ] Regenerate the Pages standalone lock after the registry release.
