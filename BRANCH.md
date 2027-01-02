@@ -2,7 +2,7 @@
 
 ## Objective
 - [x] Align the Remote empty-state title, message and action at desktop and phone widths.
-- [ ] Shorten the specified French and English actions across Remote, Pages and Auth.
+- [x] Shorten the specified French and English actions in editable Remote, Pages and Auth surfaces.
 
 ## Scope / Guardrails
 - [x] Isolated worktree `tmp/short-buttons` based on `origin/main`.
@@ -40,7 +40,7 @@
   - [x] No scope exceptions.
 
 ## Feedback Loop
-- [ ] Pages selection labels are deferred to the owning branch.
+- [x] Pages selection labels are deferred to the owning branch.
 
 ## AI Flaky tests
 - [x] No AI-dependent tests in the focused suites.
@@ -54,15 +54,15 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the worktree and identify the label owners.
-- [ ] **Lot 1 — Remote**
+- [x] **Lot 1 — Remote**
   - [x] Centre the empty state and shorten the phone and session actions.
-  - [ ] Check `phone-share.browser.ts`, `phone.browser.ts`, and the terminal and chat control suites.
-- [ ] **Lot 2 — Pages**
+  - [x] Check `phone-share.browser.ts`, `phone.browser.ts`, and the terminal and chat control suites.
+- [x] **Lot 2 — Pages**
   - [x] Shorten publication, sharing, outbox and read-access actions.
-  - [ ] Check the affected publication, reader and sharing browser suites.
+  - [x] Check the affected publication, reader and sharing browser suites.
 - [x] **Lot 3 — Auth**
   - [x] Update the Auth presets and IdP actions.
   - [x] Update the matching Auth browser selectors.
   - [x] Run `make test-auth-ui` and check the Auth browser assertions.
-- [ ] **Lot 4 — Final validation**
+- [x] **Lot 4 — Final validation**
   - [x] Verify scope and open a draft pull request.
