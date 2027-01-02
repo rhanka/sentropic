@@ -1,4 +1,4 @@
-import type { ListingPage } from './assemble.ts';
+import type { CommentsHead, ListingPage } from './assemble.ts';
 
 export const THREADS_BULK_TAIL = '/threads/bulk';
 export const BULK_RESOURCE_LIMIT = 24;
@@ -24,6 +24,8 @@ export function projectLifecycle(page: ListingPage): LifecyclePage {
 
 export interface BulkThreadPage {
   threadId: string;
+  /** The authorized annotation head when it is outside this resource page. */
+  annotation?: Extract<CommentsHead, { kind: 'annotation-revision' }>;
   comments: ListingPage | null;
   lifecycle: LifecyclePage | null;
 }
@@ -33,15 +35,16 @@ export interface BulkCommentsPage extends ListingPage {
 }
 
 /** Each resource page and the first two child pages have fixed record limits. */
-export async function bulkCommentsPage(page: ListingPage, readThread: (threadId: string) => Promise<BulkThreadPage>,
+export async function bulkCommentsPage(page: ListingPage, readThread: (threadId: string, annotationId: string | null) => Promise<BulkThreadPage>,
   signal?: AbortSignal): Promise<BulkCommentsPage> {
-  const ids = page.records.flatMap(record => record.kind === 'thread-structure-revision' ? [record.threadId] : []);
+  const heads = page.records.filter(record => record.kind === 'thread-structure-revision');
   const threads: BulkThreadPage[] = [];
-  for (let at = 0; at < ids.length; at += 3) {
+  for (let at = 0; at < heads.length; at += 3) {
     signal?.throwIfAborted();
-    const batch = await Promise.allSettled(ids.slice(at, at + 3).map(readThread));
+    const batch = await Promise.allSettled(heads.slice(at, at + 3)
+      .map(({ threadId, annotationId }) => readThread(threadId, annotationId)));
     batch.forEach((result, index) => threads.push(result.status === 'fulfilled' ? result.value :
-      { threadId: ids[at + index], comments: null, lifecycle: null }));
+      { threadId: heads[at + index].threadId, comments: null, lifecycle: null }));
   }
   return { ...page, threads };
 }
