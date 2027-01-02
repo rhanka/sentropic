@@ -89,6 +89,7 @@ export interface AuthUiLabels {
   loginLostDevice: string;
   loginLostDeviceTitle: string;
   loginNoAccount: string;
+  loginNoAccountPrompt?: string;
   loginRegisterNewDevice: string;
   loginBackToLogin: string;
   registerTitle: string;
@@ -99,6 +100,7 @@ export interface AuthUiLabels {
   registerGetCode: string;
   registerSendingCode: string;
   registerAlreadyHaveAccount: string;
+  registerAlreadyHaveAccountPrompt?: string;
   registerCodeLabel: string;
   registerCodeDigitLabel?: string;
   registerCodeHelp: string;

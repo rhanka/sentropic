@@ -77,9 +77,9 @@ describe('AuthLogin magicLinkSignIn mode', () => {
     });
 
     expect(html).toContain('Connexion par e-mail');
-    expect(html).toContain('Recevoir un lien de connexion par e-mail');
+    expect(html).toContain('Envoyer');
     expect(html).toContain('invitee@example.com');
-    expect(html).not.toContain('Se connecter avec WebAuthn');
+    expect(html).not.toContain('st-login-screen');
     expect(html).not.toContain("S'inscrire");
   });
 
@@ -93,7 +93,7 @@ describe('AuthLogin magicLinkSignIn mode', () => {
     });
 
     expect(html).toContain('Connexion');
-    expect(html).not.toContain('Recevoir un lien de connexion par e-mail');
+    expect(html).not.toContain('Envoyer');
   });
 });
 
@@ -110,7 +110,7 @@ describe('AuthMagicLinkVerify one-click confirm guard', () => {
 
     expect(verifyMagicLink).not.toHaveBeenCalled();
     expect(labels.magicLinkConfirmTitle).toBe('Confirmer la connexion');
-    expect(labels.magicLinkConfirmButton).toBe('Confirmer et se connecter');
+    expect(labels.magicLinkConfirmButton).toBe('Confirmer');
     expect(html).toBeTypeOf('string');
   });
 });

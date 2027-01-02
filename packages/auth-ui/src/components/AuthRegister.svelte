@@ -313,9 +313,12 @@
         <Alert tone="error" title={error} />
       {/if}
       <div class="auth-ui-actions">
-        <slot name="login-link">
-          <Typography variant="body-sm" tone="muted">{resolvedLabels.registerAlreadyHaveAccount}</Typography>
-        </slot>
+        <Typography variant="body-sm" tone="muted">
+          {resolvedLabels.registerAlreadyHaveAccountPrompt}
+          <slot name="login-link">
+            <a class="st-link st-link--standalone" href="/auth/login">{resolvedLabels.registerAlreadyHaveAccount}</a>
+          </slot>
+        </Typography>
       </div>
       <AuthFederationButtons providers={federationProviders} {labels} />
     </form>
