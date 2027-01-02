@@ -38,7 +38,7 @@ function label(node: Element, depth = 0): string | undefined {
 
 function selectorFor(id: string) {
   // Escape the same leading digits and punctuation as CSS.escape in the reader.
-  const escaped = id.replace(/^[0-9]|(?<=^-)\d|[^a-zA-Z0-9_-\u0080-\uffff]|^-(?=$)/g,
+  const escaped = id.replace(/^[0-9]|(?<=^-)\d|[^a-zA-Z0-9_\u0080-\uffff-]|^-(?=$)/g,
     (char) => /\d/.test(char) ? '\\' + char.charCodeAt(0).toString(16) + ' ' : '\\' + char);
   return '#' + escaped;
 }
