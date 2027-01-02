@@ -52,7 +52,7 @@
   - [x] Identify unconditional reloads and the page-wide write mark.
 - [ ] **Lot 1 — Apply confirmed writes locally**
   - [ ] Apply edit, delete, and lifecycle changes and keep reconciliation for incomplete results.
-  - [ ] Scope the poll mark to writes from outside the reader.
+  - [x] Scope the poll mark to writes from outside the reader.
 - [ ] **Lot 2 — Regression coverage and draft PR**
   - [ ] Test local writes, missing confirmation, concurrent listing, and external writes in `reader-comments-late.test.ts`.
   - [ ] Test per-reader write marks in `page-writes.test.ts`.

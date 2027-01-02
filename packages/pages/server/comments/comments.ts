@@ -599,7 +599,7 @@ export function openPagesComments<Actor>(
 
   /** Reads and writes of the comments store under the rights of the person of this page context. */
   function storeOf({ scope, resource, principal, pageId }: CommentsPage) {
-    const withGrant = async <T>(capability: 'read' | 'comment' | 'revise' | LifecycleCapability, run: (runtime: OpenedComments, grant: CommentsGrant) => Promise<T>, threadId?: string) => {
+    const withGrant = async <T>(capability: 'read' | 'comment' | 'revise' | LifecycleCapability, run: (runtime: OpenedComments, grant: CommentsGrant) => Promise<T>, threadId?: string, reader?: string) => {
       if (!await capabilities.check(principal, capability, [resource])) return null;
       const day = new Date(domainClock.now()).toISOString().slice(0, 10);
       const operations = capability === 'read' ? ['read'] as const : ['read', 'write'] as const;
@@ -614,7 +614,10 @@ export function openPagesComments<Actor>(
       // The thread name is kept only when the write succeeded.
       try {
         const result = await run(runtime, grant);
-        if (capability !== 'read') pageWrites?.note(pageId, result instanceof Response && !result.ok ? undefined : threadId);
+        if (capability !== 'read') {
+          const refused = result instanceof Response && !result.ok;
+          pageWrites?.note(pageId, refused ? undefined : threadId, refused ? undefined : reader);
+        }
         return result;
       } catch (error) {
         if (capability !== 'read') pageWrites?.note(pageId);
@@ -678,6 +681,9 @@ export function openPagesComments<Actor>(
   async function routePage({ req, origin, target, path, signal }: MountRequest, tail: string, page: CommentsPage, authority: CommentsAuthority<Actor>) {
     const query = target.slice(path.length);
     const { scope, resource, principal, canComment, releaseId } = page;
+    const readerHeader = req.headers['x-pages-reader'];
+    const reader = typeof readerHeader === 'string' && /^[0-9a-f-]{36}$/.test(readerHeader)
+      ? JSON.stringify([principal, readerHeader]) : undefined;
     const isOwner = principal === scope.workspaceId.replace(/^personal:/, '');
     if (req.method === 'GET' && tail === '/context') {
       if (query) return invalid();
@@ -690,7 +696,7 @@ export function openPagesComments<Actor>(
       return Response.json({ scope, resource, principal, canComment: canComment && !readOnly,
         ...(artifactAuthority && { canModerate: page.canModerate === true && !readOnly }),
         ...(artifactAuthority && { follow: followDisplay }),
-        ...(isOwner && followDisplay && pageWrites ? { writes: pageWrites.mark(page.pageId) } : {}),
+        ...(isOwner && followDisplay && pageWrites ? { writes: pageWrites.mark(page.pageId, reader) } : {}),
         releaseId, bodyCodec: BODY_CODEC, attribution: ATTRIBUTION, lifecycle: artifactAuthority });
     }
     if (artifactAuthority && req.method === 'POST' && tail === '/follow') {
@@ -917,7 +923,7 @@ export function openPagesComments<Actor>(
           headers.set(name, Array.isArray(value) ? value.join(', ') : value);
         }
         const sent = new Request(origin + tail + query, { method: req.method, headers, body });
-        return withGrant(capability, (runtime, grant) => runtime.fetch(grant, sent), noteThreadId);
+        return withGrant(capability, (runtime, grant) => runtime.fetch(grant, sent), noteThreadId, reader);
       };
       const settled = capability === 'read' ? await write() : await writeQueue.runSerialized(page.pageId, write);
       return settled ?? Response.json({ code: 'denied' }, { status: 403 });

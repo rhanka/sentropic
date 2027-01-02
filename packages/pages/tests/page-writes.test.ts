@@ -46,6 +46,24 @@ test('the monotonic clock rises past a repeated or set-back millisecond', () => 
   assert.deepEqual([next(), next(), next(), next(), next()], [100, 101, 102, 103, 104]);
 });
 
+test('a reader sees a write by another tab even between its own writes', () => {
+  const writes = createPageWrites();
+  const mark = () => writes.mark('page', 'reader');
+  const before = mark();
+  writes.note('page', undefined, 'reader');
+  assert.equal(mark(), before);
+  assert.notEqual(writes.mark('page', 'other-tab'), before);
+  writes.note('page', undefined, 'other-tab');
+  const external = mark();
+  assert.notEqual(external, before);
+  writes.note('page', undefined, 'reader');
+  writes.note('page', undefined, 'reader');
+  assert.equal(mark(), external);
+  writes.note('page');
+  assert.notEqual(mark(), external);
+  assert.equal(writes.count('page'), 5);
+});
+
 test('a reading is not counted; a settled write is, also when it fails', { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
   const { call, sign, env } = await startReaderStack(t, 'pages_page_writes');
   const owner = await sign('owner', 'Ada Owner');
