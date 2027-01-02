@@ -1,7 +1,7 @@
 # Feature: Centre Remote’s empty state and shorten action labels
 
 ## Objective
-- [ ] Align the Remote empty-state title, message and action at desktop and phone widths.
+- [x] Align the Remote empty-state title, message and action at desktop and phone widths.
 - [ ] Shorten the specified French and English actions across Remote, Pages and Auth.
 
 ## Scope / Guardrails
@@ -49,7 +49,7 @@
 - [x] Single branch for a coordinated UI correction.
 
 ## UAT Management (in orchestration context)
-- [ ] Verify the built Remote page in Chromium at 1280 px and 390 px.
+- [x] Verify the built Remote page in Chromium at 1280 px and 390 px.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -60,9 +60,9 @@
 - [ ] **Lot 2 — Pages**
   - [x] Shorten publication, sharing, outbox and read-access actions.
   - [ ] Check the affected publication, reader and sharing browser suites.
-- [ ] **Lot 3 — Auth**
+- [x] **Lot 3 — Auth**
   - [x] Update the Auth presets and IdP actions.
   - [x] Update the matching Auth browser selectors.
-  - [ ] Run `make test-auth-ui` and check the Auth browser assertions.
+  - [x] Run `make test-auth-ui` and check the Auth browser assertions.
 - [ ] **Lot 4 — Final validation**
-  - [ ] Verify scope and open a draft pull request.
+  - [x] Verify scope and open a draft pull request.

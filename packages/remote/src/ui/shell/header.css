@@ -53,6 +53,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   gap: var(--st-spacing-4);
 }
 .remote-confirmation > :is(h2, p) { flex-basis: 100%; line-height: 1.5; }
+.remote-resume-check { flex-basis: 100%; margin: 0; }
 .remote-latch-banner {
   display: grid;
   justify-items: start;

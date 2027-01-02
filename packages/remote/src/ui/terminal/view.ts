@@ -700,6 +700,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     release.disabled = epoch === undefined || waiting || ended || onHold;
     const shut = refused !== undefined || ended;
     if (options.toolbar) { take.hidden = held || shut; release.hidden = epoch === undefined || shut; }
+    resumeCheck.hidden = !uncertain || shut || (!status.hidden && shows(status, 'control.unsure'));
     // Out of a session that opens no more, one name and one place for the way back.
     setText(close, shut ? 'refused.toList' : 'terminal.close');
     close.classList.toggle('st-button--primary', shut && reopen.hidden);
@@ -865,6 +866,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   const take = action(options.toolbar ?? controls, 'control.take',
     () => options.sessionAction ? options.sessionAction('take') : acquire(), 'primary');
+  const resumeCheck = Object.assign(doc.createElement('p'), { className: 'remote-resume-check', hidden: true });
+  setText(resumeCheck, 'control.unsure');
+  take.before(resumeCheck);
   function acquire() {
     if (!opened || !snapshot().canAcquire) return;
     if (epoch !== undefined) { trust(); return; }

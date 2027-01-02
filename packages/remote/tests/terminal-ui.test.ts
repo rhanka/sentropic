@@ -96,7 +96,10 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.doesNotMatch(fixture.root.textContent!, /resend/i);
   callbacks.key('x');
   assert.equal(input().length, 1);
-  button(fixture.root, 'Resume').click();
+  const resume = button(fixture.root, 'Resume');
+  assert.equal(resume.previousElementSibling?.matches('p:not([hidden])'), true);
+  assert.match(resume.previousElementSibling?.textContent ?? '', /Check on your workstation/);
+  resume.click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 2 });
   callbacks.paste('\x1b[201~echo unsafe');
   assert.equal(input().length, 1);
