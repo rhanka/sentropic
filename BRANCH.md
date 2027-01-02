@@ -78,4 +78,5 @@
   - [x] Record SQL by caller and statement, map lookups and timings in the CI coverage page test.
   - [x] Prepare the Pages integration and qualify it against the candidate archive.
   - [x] Check non-string coverage parents against the pre-change SQL in both read paths.
+  - [x] Order batched SQL rows by the keys used by each paginated or positional reader.
   - [ ] Regenerate the Pages standalone lock after the registry release.

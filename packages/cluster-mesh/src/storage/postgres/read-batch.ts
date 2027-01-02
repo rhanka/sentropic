@@ -25,20 +25,21 @@ export class PgReadBatch implements PgSession {
     return JSON.stringify(values, (_, value) => typeof value === 'bigint' ? { bigint: String(value) } : value);
   }
 
-  execute({ text, values }: SqlStatement): Promise<SqlResult> {
-    let memo = this.#reads.get(text);
-    if (!memo) this.#reads.set(text, memo = new Map());
+  execute({ text, values }: SqlStatement, orderBy = ''): Promise<SqlResult> {
+    const shape = orderBy ? JSON.stringify([text, orderBy]) : text;
+    let memo = this.#reads.get(shape);
+    if (!memo) this.#reads.set(shape, memo = new Map());
     const key = this.#key(values);
     const cached = memo.get(key);
     if (cached) return cached;
     const result = new Promise<SqlResult>((resolve, reject) => {
-      let pending = this.#pending.get(text);
+      let pending = this.#pending.get(shape);
       if (!pending) {
-        this.#pending.set(text, pending = []);
+        this.#pending.set(shape, pending = []);
         const group = pending;
         setImmediate(() => {
-          this.#pending.delete(text);
-          void this.#flush(text, group);
+          this.#pending.delete(shape);
+          void this.#flush(text, group, orderBy);
         });
       }
       pending.push({ values, resolve, reject });
@@ -53,7 +54,7 @@ export class PgReadBatch implements PgSession {
     if (this.#failure) throw this.#failure.error;
   }
 
-  async #flush(text: string, group: readonly PendingRead[]) {
+  async #flush(text: string, group: readonly PendingRead[], orderBy: string) {
     try {
       if (group.length === 1) {
         group[0]!.resolve(await this.session.execute({ text, values: group[0]!.values }));
@@ -69,14 +70,15 @@ export class PgReadBatch implements PgSession {
         group.forEach((read, index) => read.resolve({ rows: [result.rows[index]!] }));
         return;
       }
-      // Shape and identifiers come from the installed reader. All runtime values
-      // stay bound, and the outer order preserves each subquery's cursor order.
+      // Order-sensitive callers provide an explicit window order over the
+      // projected columns. Other callers only depend on the set of rows.
+      const position = orderBy ? `row_number() OVER (ORDER BY ${orderBy})` : '0::bigint';
       const values: SqlValue[] = [];
       const branches = group.map((read, index) => {
         const offset = values.length;
         const query = text.replace(/\$(\d+)/g, (_, n: string) => '$' + (offset + Number(n)));
         values.push(...read.values);
-        return `(SELECT ${index} AS batch_slot, row_number() OVER () AS batch_position, result.*
+        return `(SELECT ${index} AS batch_slot, ${position} AS batch_position, result.*
           FROM (${query}) result)`;
       });
       const result = await this.session.execute({
@@ -93,3 +95,6 @@ export class PgReadBatch implements PgSession {
     }
   }
 }
+
+export const executeOrderedPgRead = (session: PgSession, orderBy: string, statement: SqlStatement) =>
+  session instanceof PgReadBatch ? session.execute(statement, orderBy) : session.execute(statement);

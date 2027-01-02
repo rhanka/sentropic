@@ -113,6 +113,40 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
     resourceCursor = updated.page.listing.nextCursor;
     expect(await readBulk()).toEqual(await read());
   });
+  it('keeps head order and resumes each batched thread at its own cursor', async () => {
+    const { bound, capacity, scope, grant, module } = host;
+    const resource = conformanceResource(scope, 'coverage-pagination');
+    const threadIds = ['pagination-a', 'pagination-b'];
+    const comments = threadIds.map((threadId) => {
+      const thread = createThreadStructureRevision(null, {
+        scope, threadId, trigger: 'initial-registration', primary: conformanceTarget(resource),
+        annotationId: null, provenance: conformanceProvenance(),
+      }, capacity);
+      const entries = Array.from({ length: 10 }, (_, i) => createCommentRevision(null, {
+        scope, threadId, commentId: `${threadId}-${i}`, parentCommentId: null,
+        structureRevision: { id: threadId, hash: thread.hash }, annotationPin: null,
+        body: conformanceBody(`comment ${i}`),
+        provenance: conformanceProvenance('author-1', i % 2 ? 10 : 9),
+      }, capacity));
+      return { thread, entries };
+    });
+    for (const { thread, entries } of comments)
+      await bound.commitAtomic(commentsImportDataEffects([thread, ...entries.toReversed()]));
+    await module.withContext(grant, async () => {
+      const bulk = await module.services.bulkListing({ scope, resource, page: { limit: 24, cursor: null } });
+      expect(bulk.threads.map(({ threadId }) => threadId)).toEqual(threadIds);
+      for (const [index, { threadId, comments: first }] of bulk.threads.entries()) {
+        expect(first?.records).toHaveLength(8);
+        expect(first?.nextCursor).toEqual(expect.any(String));
+        const second = await module.services.listThreadComments({
+          scope, threadId, page: { limit: 8, cursor: first!.nextCursor },
+        });
+        const { entries } = comments[index]!;
+        expect([...first!.records, ...second!.records]).toEqual([0, 2, 4, 6, 8, 1, 3, 5, 7, 9].map((i) => entries[i]));
+        expect(second?.nextCursor).toBeNull();
+      }
+    });
+  });
   it('keeps shared state and withholds a personal lifecycle event from another principal', async () => {
     const { scope, grant, module, capacity } = host;
     const resource = conformanceResource(scope, 'coverage-page');

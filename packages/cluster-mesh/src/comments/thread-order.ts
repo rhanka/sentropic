@@ -2,7 +2,7 @@ import type { CanonicalReadSelection } from '@sentropic/comments';
 import { quotePgIdentifier, type PgProjectionContext } from '../storage/postgres/protocol.js';
 import { decodePgBoolean, decodePgJson, decodePgText } from '../storage/postgres/codec.js';
 import { StorageCapacityExceededError } from '../storage/errors.js';
-import { PgReadBatch } from '../storage/postgres/read-batch.js';
+import { executeOrderedPgRead, PgReadBatch } from '../storage/postgres/read-batch.js';
 import { availableChains, pageBudget } from './listing-page.js';
 import { COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES } from './postgres-queries.js';
 import { invalid } from './storage-schema.js';
@@ -51,7 +51,7 @@ export const listThreadOrder = async (
   // Start with the indexed thread, consult the captured root once per chain, then
   // use primary-key lookups. Only genesis determines order. Fetch an edit's
   // timestamp after paging, and keep slots for erased genesis or head payloads.
-  const result = await context.session.execute({
+  const result = await executeOrderedPgRead(context.session, 'created_at::bigint, comment_id COLLATE "C"', {
     text: `WITH heads AS MATERIALIZED (
       SELECT c.chain_key, convert_from(${data}.map_get($1::bigint,
         '["chain",'||to_json(c.chain_key)::text||']'), 'UTF8')::jsonb AS metadata

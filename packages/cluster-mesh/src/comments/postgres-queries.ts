@@ -3,7 +3,7 @@ import type { CanonicalReadSelection } from '@sentropic/comments';
 import { StorageCapacityExceededError } from '../storage/errors.js';
 import { quotePgIdentifier, type PgQueryContext, type PgRegisteredQuery } from '../storage/postgres/protocol.js';
 import { decodePgJson, decodePgText } from '../storage/postgres/codec.js';
-import { PgReadBatch } from '../storage/postgres/read-batch.js';
+import { executeOrderedPgRead, PgReadBatch } from '../storage/postgres/read-batch.js';
 import { pgMapKey } from '../storage/postgres/roots.js';
 import { chainIdentity, commentsResourceKey, invalid, sameScope } from './storage-schema.js';
 import { availableChains, pageBudget } from './listing-page.js';
@@ -36,7 +36,7 @@ export const commentsPgQuery =
     // Drive resource reads from (scope, resource, chain, hash). Check each candidate
     // against the captured root before LIMIT, including after edits and staged imports.
     const source = resource === null ? `${projection}.comments_chains` : `${projection}.comments_resources`;
-    const result = await context.session.execute({
+    const result = await executeOrderedPgRead(context.session, 'chain_key COLLATE "C"', {
       text: `SELECT c.chain_key, h.selection::text, h.links::text, m.metadata::text
         FROM ${source} c
         CROSS JOIN LATERAL (SELECT convert_from(

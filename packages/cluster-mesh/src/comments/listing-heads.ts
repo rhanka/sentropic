@@ -5,7 +5,7 @@ import { decodePgJson, decodePgText, decodePgUtf8 } from '../storage/postgres/co
 import { chainRecordKey } from '../storage/postgres/effects.js';
 import { quotePgIdentifier, type PgProjectionContext } from '../storage/postgres/protocol.js';
 import { pgMapKey } from '../storage/postgres/roots.js';
-import { PgReadBatch } from '../storage/postgres/read-batch.js';
+import { executeOrderedPgRead, PgReadBatch } from '../storage/postgres/read-batch.js';
 import { readProjectedAuthorityTargets } from './authority-projection.js';
 import { commentsControlAddress } from './import-control.js';
 import { chainIdentity, decodeRecord, invalid } from './storage-schema.js';
@@ -58,12 +58,12 @@ export const listedHeads = async (context: PgProjectionContext, heads: readonly 
   const keys = heads.map((h) => pgMapKey('chain-record', chainRecordKey(h.chainId, h.terminalSequence - 1)));
   const retained = heads.map((head) => head.retainedRef ?? null);
   const useRetained = retained.some((ref) => ref !== null);
-  const result = await context.session.execute({
+  const result = await executeOrderedPgRead(context.session, 'ord', {
     text: `WITH refs AS MATERIALIZED (
         SELECT ord, ${useRetained ? 'COALESCE(retained::jsonb, ' : ''}convert_from(${data}.map_get($1::bigint, key), 'UTF8')::jsonb${useRetained ? ')' : ''} AS ref
         FROM unnest($2::text[]${useRetained ? ', $4::text[]' : ''}) WITH ORDINALITY AS keys(key, ${useRetained ? 'retained, ' : ''}ord)
       )
-      SELECT ref->>'hash' AS hash, p.bytes FROM refs
+      SELECT ord, ref->>'hash' AS hash, p.bytes FROM refs
       LEFT JOIN LATERAL (
         SELECT bytes FROM ${data}.payloads WHERE scope_key=$3 AND id=ref->>'payload' AND NOT erased LIMIT 1
       ) p ON true
