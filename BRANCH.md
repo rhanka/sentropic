@@ -14,6 +14,11 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/src/comments/listing-page.ts`
+  - `packages/cluster-mesh/src/comments/authority-projection.ts`
+  - `packages/cluster-mesh/src/comments/listing-heads.ts`
+  - `packages/cluster-mesh/src/comments/listing-state.ts`
+  - `packages/cluster-mesh/src/comments/postgres-queries.ts`
+  - `packages/cluster-mesh/src/comments/thread-order.ts`
   - `packages/cluster-mesh/src/comments/bulk-listing.ts`
   - `packages/cluster-mesh/src/comments/command-services.ts`
   - `packages/cluster-mesh/src/comments/postgres.ts`

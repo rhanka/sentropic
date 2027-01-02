@@ -2,6 +2,7 @@ import type { CanonicalReadSelection } from '@sentropic/comments';
 import { quotePgIdentifier, type PgProjectionContext } from '../storage/postgres/protocol.js';
 import { decodePgBoolean, decodePgJson, decodePgText } from '../storage/postgres/codec.js';
 import { StorageCapacityExceededError } from '../storage/errors.js';
+import { PgReadBatch } from '../storage/postgres/read-batch.js';
 import { availableChains, pageBudget } from './listing-page.js';
 import { COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES } from './postgres-queries.js';
 import { invalid } from './storage-schema.js';
@@ -15,6 +16,7 @@ export interface ThreadOrderEntry {
   readonly headHash: string;
   readonly terminalSequence: number;
   readonly availability: string;
+  readonly retainedRef?: string;
 }
 /** Minimal context listThreadOrder needs: layout, grant, session, root. PgInstalledContext satisfies this. */
 export type ThreadOrderContext = Pick<PgProjectionContext, 'layout' | 'grant' | 'session' | 'root'>;
@@ -57,17 +59,17 @@ export const listThreadOrder = async (
     ), first_versions AS MATERIALIZED (
       SELECT m.chain_key, h.selection::text, m.metadata, h.selection->>'commentId' AS comment_id,
         g.registration->>'principal' AS author,
-        COALESCE((g.registration->>'registeredAt')::bigint, 0) AS created_at, g.has_genesis IS TRUE AS has_genesis
+        COALESCE((g.registration->>'registeredAt')::bigint, 0) AS created_at, g.has_genesis IS TRUE AS has_genesis, g.retained_ref AS genesis_ref
       FROM heads m CROSS JOIN LATERAL (
         SELECT selection, links FROM ${projection}.comments_headers
         WHERE scope_key=$2 AND chain_key=m.chain_key AND hash=m.metadata->>'head' LIMIT 1
       ) h
       LEFT JOIN LATERAL (
         SELECT convert_from(p.bytes,'UTF8')::jsonb->'provenance'->'registration' AS registration,
-          p.bytes IS NOT NULL AS has_genesis
-        FROM ${data}.payloads p WHERE p.scope_key=$2 AND NOT p.erased AND p.id=(
-          convert_from(${data}.map_get($1::bigint, '["chain-record",'||
-            to_json('["'||m.chain_key||'","0000000000000000"]')||']'), 'UTF8')::jsonb->>'payload')
+          p.bytes IS NOT NULL AS has_genesis, r.ref::text AS retained_ref
+        FROM (SELECT convert_from(${data}.map_get($1::bigint, '["chain-record",'||
+            to_json('["'||m.chain_key||'","0000000000000000"]')||']'), 'UTF8')::jsonb AS ref OFFSET 0) r
+        JOIN ${data}.payloads p ON p.scope_key=$2 AND NOT p.erased AND p.id=r.ref->>'payload'
         LIMIT 1
       ) g ON true WHERE h.links->>'threadId'=$3
     ), page AS (
@@ -77,12 +79,15 @@ export const listThreadOrder = async (
     )
     SELECT o.chain_key, o.selection, o.metadata::text, o.comment_id, o.author, o.created_at::text, o.has_genesis,
       CASE WHEN (o.metadata->>'count')::bigint = 1 THEN o.has_genesis ELSE p.bytes IS NOT NULL END AS has_head,
+      CASE WHEN (o.metadata->>'count')::bigint = 1 THEN o.genesis_ref ELSE p.retained_ref END AS retained_ref,
       (convert_from(p.bytes,'UTF8')::jsonb->'provenance'->'registration'->>'registeredAt') AS edited_at
     FROM page o LEFT JOIN LATERAL (
-      SELECT bytes FROM ${data}.payloads WHERE (o.metadata->>'count')::bigint > 1
-        AND scope_key=$2 AND NOT erased AND id=(convert_from(${data}.map_get($1::bigint,
+      SELECT p.bytes, r.ref::text AS retained_ref
+      FROM (SELECT convert_from(${data}.map_get($1::bigint,
           '["chain-record",'||to_json('["'||o.chain_key||'","'||lpad(((o.metadata->>'count')::bigint-1)::text,16,'0')||
-          '"]')||']'), 'UTF8')::jsonb->>'payload') LIMIT 1
+          '"]')||']'), 'UTF8')::jsonb AS ref
+        WHERE (o.metadata->>'count')::bigint > 1 OFFSET 0) r
+      JOIN ${data}.payloads p ON p.scope_key=$2 AND NOT p.erased AND p.id=r.ref->>'payload' LIMIT 1
     ) p ON true
     ORDER BY o.created_at, o.comment_id COLLATE "C"`,
     values: [context.root, scope, threadId, decoded ? decoded.createdAt : null, decoded ? decoded.commentId : null, limit + 1],
@@ -111,7 +116,10 @@ export const listThreadOrder = async (
       if (!entries.length) throw new StorageCapacityExceededError('a retained header exceeds the query page budget');
       return { entries, nextCursor: encodeCursor(last!.createdAt, last!.commentId) };
     }
-    last = { ...entry, terminalSequence: metadata.count };
+    last = { ...entry, terminalSequence: metadata.count,
+      ...(context.session instanceof PgReadBatch && row.retained_ref !== null
+        ? { retainedRef: decodePgText(row.retained_ref) } : {}),
+    };
     entries.push(last);
   }
   return {

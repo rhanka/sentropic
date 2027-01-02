@@ -5,6 +5,8 @@ import { decodePgJson, decodePgText, decodePgUtf8 } from '../storage/postgres/co
 import { chainRecordKey } from '../storage/postgres/effects.js';
 import { quotePgIdentifier, type PgProjectionContext } from '../storage/postgres/protocol.js';
 import { pgMapKey } from '../storage/postgres/roots.js';
+import { PgReadBatch } from '../storage/postgres/read-batch.js';
+import { readProjectedAuthorityTargets } from './authority-projection.js';
 import { commentsControlAddress } from './import-control.js';
 import { chainIdentity, decodeRecord, invalid } from './storage-schema.js';
 
@@ -12,6 +14,7 @@ interface Head {
   readonly chainId: string;
   readonly headHash: string;
   readonly terminalSequence: number;
+  readonly retainedRef?: string;
 }
 
 export interface ListedHeader extends Head {
@@ -27,6 +30,12 @@ export const listedTargets = async (context: PgProjectionContext, headers: reado
     if (chainIdentity(selection).key !== chainId) return invalid('projection chain identity mismatch');
     return chainId;
   });
+  if (context.session instanceof PgReadBatch) {
+    await Promise.all(headers.map(async ({ chainId, headHash }) => {
+      targets.set(chainId, await readProjectedAuthorityTargets(context, chainId, headHash));
+    }));
+    return targets;
+  }
   const result = await context.session.execute({
     text: `SELECT h.chain_key, a.targets FROM unnest($2::text[], $3::text[]) AS h(chain_key, hash)
       CROSS JOIN LATERAL (
@@ -49,15 +58,15 @@ export const listedHeads = async (context: PgProjectionContext, heads: readonly 
   const keys = heads.map((h) => pgMapKey('chain-record', chainRecordKey(h.chainId, h.terminalSequence - 1)));
   const result = await context.session.execute({
     text: `WITH refs AS MATERIALIZED (
-        SELECT ord, convert_from(${data}.map_get($1::bigint, key), 'UTF8')::jsonb AS ref
-        FROM unnest($2::text[]) WITH ORDINALITY AS keys(key, ord)
+        SELECT ord, COALESCE(retained::jsonb, convert_from(${data}.map_get($1::bigint, key), 'UTF8')::jsonb) AS ref
+        FROM unnest($2::text[], $4::text[]) WITH ORDINALITY AS keys(key, retained, ord)
       )
       SELECT ref->>'hash' AS hash, p.bytes FROM refs
       LEFT JOIN LATERAL (
         SELECT bytes FROM ${data}.payloads WHERE scope_key=$3 AND id=ref->>'payload' AND NOT erased LIMIT 1
       ) p ON true
       ORDER BY ord`,
-    values: [context.root, keys, scope],
+    values: [context.root, keys, scope, heads.map((head) => head.retainedRef ?? null)],
   });
   return heads.map((head, i) => {
     const row = result.rows[i];

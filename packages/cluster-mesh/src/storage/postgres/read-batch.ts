@@ -14,10 +14,21 @@ export class PgReadBatch implements PgSession {
 
   constructor(private readonly session: PgSession) {}
 
+  remember({ text, values }: SqlStatement, result: SqlResult): void {
+    let memo = this.#reads.get(text);
+    if (!memo) this.#reads.set(text, memo = new Map());
+    const key = this.#key(values);
+    if (!memo.has(key)) memo.set(key, Promise.resolve(result));
+  }
+
+  #key(values: readonly SqlValue[]) {
+    return JSON.stringify(values, (_, value) => typeof value === 'bigint' ? { bigint: String(value) } : value);
+  }
+
   execute({ text, values }: SqlStatement): Promise<SqlResult> {
     let memo = this.#reads.get(text);
     if (!memo) this.#reads.set(text, memo = new Map());
-    const key = JSON.stringify(values, (_, value) => typeof value === 'bigint' ? { bigint: String(value) } : value);
+    const key = this.#key(values);
     const cached = memo.get(key);
     if (cached) return cached;
     const result = new Promise<SqlResult>((resolve, reject) => {
