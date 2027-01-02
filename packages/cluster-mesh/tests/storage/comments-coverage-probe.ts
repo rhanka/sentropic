@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { InjectedPgDriver, PgSession, SqlStatement } from '../../src/storage/postgres/protocol.js';
 
 const baselineSql = (data: string) => `WITH RECURSIVE coverage(chain, node, depth) AS (
@@ -24,12 +25,33 @@ const calls = async (session: PgSession, schema: string) => {
   return Number(result.rows[0]?.calls ?? 0);
 };
 
+const caller = new AsyncLocalStorage<string>();
+export const fromCoverageCaller = <T>(name: string, run: () => T) => caller.run(name, run);
+
+const statementName = ({ text, values }: SqlStatement) => {
+  if (text.startsWith('(SELECT ') && text.includes(' AS batch_slot'))
+    return 'batch: ' + statementName({ text: text.slice(text.indexOf('FROM (') + 6), values });
+  if (text.includes(' AS value') && text.includes('.map_get(') && typeof values[1] === 'string')
+    return 'map_get ' + JSON.parse(values[1])[0];
+  if (text.includes('set_config(')) return 'transaction settings';
+  if (text.includes('.grants WHERE')) return 'grant check';
+  if (text.includes('.scopes WHERE')) return 'capture root';
+  if (text.includes('.comments_authority')) return 'projected authority';
+  if (text.startsWith('WITH RECURSIVE seeds')) return 'coverage';
+  if (text.startsWith('WITH heads AS')) return 'thread order';
+  if (text.startsWith('WITH refs AS')) return 'listed heads';
+  if (text.startsWith('SELECT ord,')) return 'lifecycle chain metadata';
+  if (text.includes('.comments_resources')) return 'resource headers';
+  return text.split('\n')[0];
+};
+
 export const watchCoveragePage = (driver: InjectedPgDriver, schema: string) => {
   const transaction = driver.transaction.bind(driver);
   const oldSql = baselineSql(`"${schema}"`);
   return async <T>(before: boolean, tracked: boolean, read: () => Promise<T>) => {
     let sql = 0;
     let mapGet = 0;
+    const breakdown: Record<string, Record<string, number>> = {};
     const coverage: SqlStatement[] = [];
     driver.transaction = (options, run) => transaction(options, async (session) => {
       if (tracked) await enableTracking(session);
@@ -37,6 +59,9 @@ export const watchCoveragePage = (driver: InjectedPgDriver, schema: string) => {
       const initialCalls = tracked ? await calls(session, schema) : 0;
       const result = await run({ execute(statement) {
         sql++;
+        const byStatement = breakdown[caller.getStore() ?? 'context'] ??= {};
+        const name = statementName(statement);
+        byStatement[name] = (byStatement[name] ?? 0) + 1;
         if (!statement.text.startsWith('WITH RECURSIVE seeds AS (')) return session.execute(statement);
         const query = before ? { ...statement, text: oldSql } : statement;
         coverage.push(query);
@@ -51,7 +76,7 @@ export const watchCoveragePage = (driver: InjectedPgDriver, schema: string) => {
     try {
       const start = performance.now();
       const page = await read();
-      return { page, ms: performance.now() - start, sql, mapGet, coverage };
+      return { page, ms: performance.now() - start, sql, mapGet, coverage, breakdown };
     } finally {
       driver.transaction = transaction;
     }

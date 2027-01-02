@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
 import { commentsImportDataEffects } from '../src/comments/import-effects.js';
 import { conformanceBody, conformanceProvenance, conformanceResource, conformanceTarget } from '../assets/storage/comments/oracle/conformance.mjs';
-import { coverageDepths, explainCoverage, watchCoveragePage } from './storage/comments-coverage-probe.js';
+import { coverageDepths, explainCoverage, fromCoverageCaller, watchCoveragePage } from './storage/comments-coverage-probe.js';
 import { commentsHost } from './storage/comments-host.js';
 import { pgEnabled } from './storage/pg-driver.js';
 
@@ -45,24 +45,28 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
     const resource = conformanceResource(scope, 'coverage-page');
     // Match the Pages bulk endpoint's listing limit, child limits and waves of three.
     const read = () => module.withContext(grant, async () => {
-      const listing = await module.services.listByResource({ scope, resource, page: { limit: 24, cursor: null } });
+      const listing = await fromCoverageCaller('resource', () => module.services.listByResource({ scope, resource, page: { limit: 24, cursor: null } }));
       const ids = listing.records.flatMap((r) => r.kind === 'thread-structure-revision' ? [r.threadId] : []);
       const threads = [];
       for (let i = 0; i < ids.length; i += 3) {
         threads.push(...await Promise.all(ids.slice(i, i + 3).map(async (threadId) => {
-          const comments = await module.services.listThreadComments({ scope, threadId, page: { limit: 8, cursor: null } });
-          await module.services.targets({ scope, selection: { kind: 'thread-structure-revisions', threadId }, capability: 'read' });
-          const lifecycle = await module.services.read({ scope,
+          const comments = await fromCoverageCaller('thread comments', () => module.services.listThreadComments({ scope, threadId, page: { limit: 8, cursor: null } }));
+          await fromCoverageCaller('thread targets', () => module.services.targets({ scope, selection: { kind: 'thread-structure-revisions', threadId }, capability: 'read' }));
+          const lifecycle = await fromCoverageCaller('thread lifecycle', () => module.services.read({ scope,
             selection: { kind: 'lifecycle-events', objectKind: 'thread', objectId: threadId },
             page: { limit: 16, cursor: null },
-          });
-          return { threadId, comments, lifecycle };
+          }));
+          return { threadId, comments, lifecycle: lifecycle ?? { records: [], nextCursor: null } };
         })));
       }
       return { listing, threads };
     });
 
     const measure = watchCoveragePage(fixture.options.driver, fixture.name);
+    const readBulk = async () => module.withContext(grant, async () => {
+      const { threads, ...listing } = await module.services.bulkListing({ scope, resource, page: { limit: 24, cursor: null } });
+      return { listing, threads };
+    });
     const old = await measure(true, true, read);
     const updated = await measure(false, true, read);
     expect(updated.page).toEqual(old.page);
@@ -94,5 +98,16 @@ describe.skipIf(!pgEnabled)('PostgreSQL coverage work per Pages bulk read', () =
     expect(plans.before.coverageMapGet).toBe(1008);
     expect(plans.after.coverageMapGet).toBe(792);
     expect(updated.mapGet).toBeLessThan(old.mapGet);
+    const bulk = await measure(false, true, readBulk);
+    expect(bulk.page).toEqual(updated.page);
+    const pageMs = { before: [] as number[], after: [] as number[] };
+    for (const before of [true, false, false, true]) {
+      const { ms } = await measure(false, false, before ? read : readBulk);
+      pageMs[before ? 'before' : 'after'].push(Number(ms.toFixed(2)));
+    }
+    const totals = ({ sql, mapGet, breakdown }: typeof bulk) => ({ sql, mapGet, breakdown });
+    console.log('COMMENTS_PAGE_BATCH', JSON.stringify({ pageMs, before: totals(updated), after: totals(bulk) }));
+    expect(bulk.sql).toBeLessThan(100);
+    expect(bulk.mapGet).toBeLessThan(updated.mapGet);
   });
 });
