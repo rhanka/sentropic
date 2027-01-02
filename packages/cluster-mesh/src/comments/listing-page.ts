@@ -1,7 +1,42 @@
 import { quotePgIdentifier, type PgQueryContext } from '../storage/postgres/protocol.js';
-import { decodePgText } from '../storage/postgres/codec.js';
+import { decodePgJson, decodePgText, decodePgUtf8 } from '../storage/postgres/codec.js';
+import { PgReadBatch } from '../storage/postgres/read-batch.js';
+import { pgMapKey } from '../storage/postgres/roots.js';
+import { PostgresStorageError } from '../storage/postgres/errors.js';
 
 type Coverage = Pick<PgQueryContext, 'session' | 'layout' | 'currentRoot'>;
+
+// Share the point reads with installed lifecycle visibility checks. Keep the
+// listing walk's single-parent, depth and cycle rules for every starting chain.
+const batchedCoverage = async (context: Coverage, chains: readonly string[]) => {
+  const data = quotePgIdentifier(context.layout.dataSchema);
+  const get = async (kind: string, node: string) => {
+    const result = await context.session.execute({
+      text: `SELECT ${data}.map_get($1::bigint, $2) AS value`,
+      values: [context.currentRoot, pgMapKey(kind, node)],
+    });
+    return result.rows[0]!.value;
+  };
+  const visible = async (start: string) => {
+    const seen = new Set<string>();
+    let node = start;
+    while (seen.size < 128 && !seen.has(node)) {
+      seen.add(node);
+      const [parents, barrier, disposed] = await Promise.all([
+        get('parents', node), get('barrier', node), get('disposed', node),
+      ]);
+      const decoded = parents === null ? [] : decodePgJson<unknown>(decodePgUtf8(parents));
+      if (!Array.isArray(decoded)) throw new PostgresStorageError('corruption');
+      if (barrier !== null || disposed !== null) return false;
+      if (!decoded.length) return true;
+      if (decoded.length !== 1 || typeof decoded[0] !== 'string') return false;
+      node = decoded[0];
+    }
+    return false;
+  };
+  const available = await Promise.all([...new Set(chains)].map(async (chain) => await visible(chain) ? [chain] : []));
+  return new Set(available.flat());
+};
 
 // Discover each node once, even when several chains share an ancestor.
 // Then walk from unblocked roots towards their children. Cycles and invalid
@@ -9,6 +44,7 @@ type Coverage = Pick<PgQueryContext, 'session' | 'layout' | 'currentRoot'>;
 // All map lookups use the current root, including for retained cursors.
 export const availableChains = async (context: Coverage, chains: readonly string[]) => {
   if (!chains.length) return new Set<string>();
+  if (context.session instanceof PgReadBatch) return batchedCoverage(context, chains);
   const data = quotePgIdentifier(context.layout.dataSchema);
   const result = await context.session.execute({
     text: `WITH RECURSIVE seeds AS (

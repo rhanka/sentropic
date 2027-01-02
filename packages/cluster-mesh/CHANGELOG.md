@@ -2,6 +2,7 @@
 
 ## 0.62.1
 
+- Bulk comment pages share one storage root, batch child queries and reuse coverage and authority reads.
 - Comment listings check shared coverage ancestors once per listing query.
 
 ## 0.62.0
