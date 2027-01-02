@@ -208,7 +208,7 @@ test('a session opened while its site holds says that it resumes, then opens by 
   for (let time = 0; time < 4; time++) {
     site.beat();
     p.pump();
-    assert.deepEqual(p.shown(), { status: en('terminal.resuming'), text: '', open: ['Close terminal'] });
+    assert.deepEqual(p.shown(), { status: en('terminal.resuming'), text: '', open: ['Close'] });
   }
   site.answer();
   site.beat();
@@ -331,10 +331,10 @@ test('nor does it while the site holds, and cannot tell its last stop yet, whate
   site.silence();
   p.retry();
   for (let time = 0; time < 3; time++) {
-    const waits = { status: en('terminal.resuming'), text: 'before', open: ['Close terminal'] };
+    const waits = { status: en('terminal.resuming'), text: 'before', open: ['Close'] };
     assert.deepEqual(p.shown(), waits);
     late();
-    assert.deepEqual([p.shown(), p.now.asked], [{ ...waits, open: ['Close terminal', 'Try again'] }, []]);
+    assert.deepEqual([p.shown(), p.now.asked], [{ ...waits, open: ['Close', 'Try again'] }, []]);
     button(p.root, 'Try again').click();
   }
   site.answer();
@@ -349,7 +349,7 @@ test('nor does it for a session that had ended, when the person taps its row in 
   assert.equal(p.shown().status, en('terminal.ended'));
   p.opens();
   late();
-  assert.deepEqual([p.shown().open, p.now.asked], [['Close terminal'], []]);
+  assert.deepEqual([p.shown().open, p.now.asked], [['Close'], []]);
   site.answer();
   site.beat();
   ends(late);
@@ -364,7 +364,7 @@ test('nor does it during a quarantine, or once it is lifted while the site holds
   // The next word of the site answers the person, on the link where somebody can be lifting the quarantine.
   const { cut } = p.now;
   button(p.root, 'Try again').click();
-  assert.deepEqual(p.shown(), { status: en('terminal.resuming'), text: '', open: ['Close terminal'] });
+  assert.deepEqual(p.shown(), { status: en('terminal.resuming'), text: '', open: ['Close'] });
   site.beat();
   p.pump();
   assert.deepEqual([p.shown(), p.now.cut === cut], [locked, true]);

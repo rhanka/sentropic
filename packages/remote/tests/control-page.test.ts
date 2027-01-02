@@ -8,7 +8,7 @@ import { joined } from './fixtures/ui/joined.ts';
 
 const timeout = 5_000;
 /** The button that asks for control, whatever it says: « Take control », or « … again » after a loss. */
-const take = (root: HTMLElement) => [...root.querySelectorAll('button')].find((item) => item.textContent?.startsWith('Take control'))!;
+const take = (root: HTMLElement) => [...root.querySelectorAll('button')].find((item) => ['Take control', 'Resume'].includes(item.getAttribute('aria-label') ?? ''))!;
 
 /** The page of `joined`, which gave control back, asks for it again. */
 async function asking(t: Parameters<typeof joined>[0]) {

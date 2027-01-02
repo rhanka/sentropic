@@ -25,7 +25,7 @@ import { createBrowserStepUpClient } from '../step-up/client.ts';
 import type { RecoveryChallenge, StepUpCeremony, StepUpClientPort, StepUpFlowOutcome } from '../step-up/port.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { messages } from '../i18n/messages.ts';
-import { localizeTexts, preferredLocale, setLabel, setText, shows, t } from '../i18n/text.ts';
+import { localizeTexts, preferredLocale, setActionText, setLabel, setText, shows, t } from '../i18n/text.ts';
 import type { Values } from '../i18n/text.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
 import { siteHeader } from './header.ts';
@@ -147,9 +147,12 @@ function pendingSignOutStop(parent: HTMLElement, session: RemoteShellSessionInfo
     leaves() {}, signIn() {},
     changed(news) { setText(status, texts[news]); },
   });
-  const stop = action(area, 'stop.remote', () => {
+  const explanation = doc.createElement('p');
+  setText(explanation, 'stop.explain');
+  area.append(explanation);
+  const stop = setActionText(action(area, null, () => {
     if (stops.pending) stops.go(true); else confirm.show('stop.explain');
-  }, 'danger');
+  }, 'danger'), 'stop.remote');
   const confirm = confirmation(area, 'stop.remote', () => { stops.place(); stop.focus(); }, () => stop.focus(), { danger: true });
   area.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || event.target === stop) return;
@@ -680,7 +683,8 @@ function mountRemoteShell(
   }
 
   function recoveryButton(op: RecoveryOp) {
-    const buttonEl = action(latchBanner, `recover.${op}`, () => { startRecovery(op); }, 'primary');
+    latchBanner.append(line(`recover.${op}.explain`));
+    const buttonEl = setActionText(action(latchBanner, null, () => { startRecovery(op); }, 'primary'), `recover.${op}`);
     setLabel(buttonEl, 'recover.passkey', 'title');
     recoveryChoices.push(buttonEl);
   }

@@ -11,7 +11,7 @@ import { icon } from '../ds/icons.ts';
 import { action, confirmation } from '../session-controls/view.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import type { MessageKey } from '../i18n/messages.ts';
-import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
+import { localizeTexts, setActionText, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountOpening } from './opening.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { SendState } from './prompt-bar.ts';
@@ -174,7 +174,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const header = doc.createElement('header');
   header.className = 'st-panelSection__header';
   header.append(heading);
-  const close = action(options.toolbar ?? header, 'terminal.close', options.close, 'ghost');
+  const close = setActionText(action(options.toolbar ?? header, null, options.close, 'ghost'), 'terminal.close');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   setText(status, 'terminal.opening');
@@ -209,7 +209,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const controls = doc.createElement('div');
   controls.className = 'st-filterBar';
   // What became of a text is said next to the field where it was written.
-  view.append(header, status, outputStatus, sizeStatus, screen, controls, delivery);
+  view.append(header, status, controls, outputStatus, sizeStatus, screen, delivery);
   if (!options.clock) status.after(clock);
   parent.append(view);
 
@@ -696,13 +696,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const held = epoch !== undefined && !uncertain;
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
     take.disabled = !!recovery || applying || !mapped || onHold || paused() || held || waiting || syncing || ended || !canAsk();
-    setText(take, takeName());
+    setActionText(take, takeName());
     release.disabled = epoch === undefined || waiting || ended || onHold;
     const shut = refused !== undefined || ended;
     if (options.toolbar) { take.hidden = held || shut; release.hidden = epoch === undefined || shut; }
     resumeCheck.hidden = !uncertain || shut || (!status.hidden && shows(status, 'control.unsure'));
     // Out of a session that opens no more, one name and one place for the way back.
-    setText(close, shut ? 'refused.toList' : 'terminal.close');
+    setActionText(close, shut ? 'refused.toList' : 'terminal.close');
     close.classList.toggle('st-button--primary', shut && reopen.hidden);
     close.classList.toggle('st-button--ghost', !shut || !reopen.hidden);
     close.classList.toggle('remote-way', shut);
@@ -864,8 +864,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     pastePrompt.show('terminal.pasteExplain', { bytes: bytes.length });
   }
 
-  const take = action(options.toolbar ?? controls, 'control.take',
-    () => options.sessionAction ? options.sessionAction('take') : acquire(), 'primary');
+  const take = setActionText(action(options.toolbar ?? controls, null,
+    () => options.sessionAction ? options.sessionAction('take') : acquire(), 'primary'), 'control.take');
   const resumeCheck = Object.assign(doc.createElement('p'), { className: 'remote-resume-check', hidden: true });
   setText(resumeCheck, 'control.unsure');
   take.before(resumeCheck);
@@ -927,8 +927,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     surface.toEnd?.();
     focusScreen();
   }
-  const release = action(options.toolbar ?? controls, 'control.release',
-    () => options.sessionAction ? options.sessionAction('release') : releaseControl(true));
+  const release = setActionText(action(options.toolbar ?? controls, null,
+    () => options.sessionAction ? options.sessionAction('release') : releaseControl(true)), 'control.release');
   function releaseControl(byHand = false) {
     const target = address();
     if (!target || epoch === undefined || waiting) return;

@@ -37,6 +37,7 @@ export const messages = {
   'phone.withdrawnZero': { en: "These shares had already ended.", fr: "Ces partages étaient déjà terminés." }, 'phone.withdrawnZero.action': { en: "Back", fr: "Retour" },
   'phone.code': { en: "Wrong, used or expired code.", fr: "Code incorrect, déjà utilisé ou expiré." }, 'phone.code.action': { en: "Edit", fr: "Modifier" },
   'phone.cancelled': { en: "Verification canceled or refused. You can open Remote in your browser to try again.", fr: "Vérification interrompue ou refusée. Tu peux ouvrir Remote dans ton navigateur pour réessayer." }, 'phone.cancelled.action': { en: "Try again", fr: "Réessayer" },
+  'phone.browser.short': { en: "Copy", fr: "Copier" },
   'phone.browser': { en: "Open this address in Safari or Chrome.", fr: "Ouvre cette adresse dans Safari ou Chrome." }, 'phone.browser.action': { en: "Copy address", fr: "Copier l’adresse" },
   'phone.copied': { en: "Address copied.", fr: "Adresse copiée." },
   'phone.copyFailed': { en: "Could not copy. Touch and hold the address to copy it.", fr: "Copie impossible. Fais un appui prolongé sur l’adresse pour la copier." },
@@ -56,7 +57,8 @@ export const messages = {
   'phone.large': { en: "Too many sessions at once. Share them one at a time.", fr: "Trop de sessions à la fois. Partage-les une par une." }, 'phone.large.action': { en: "Refresh", fr: "Actualiser" },
   'phone.bad': { en: "That action did not work.", fr: "Cette action n’a pas marché." }, 'phone.bad.action': { en: "Start again", fr: "Recommencer" },
   'phone.uncertain': { en: "Result unknown. Refresh the list to check what is shared before retrying.", fr: "Résultat inconnu. Actualise la liste pour vérifier les partages avant de réessayer." }, 'phone.uncertain.action': { en: "Refresh", fr: "Actualiser" },
-  'phone.uncertainKey': { en: "We do not know whether this phone is authorized.", fr: "On ne sait pas si ce téléphone est autorisé." }, 'phone.uncertainKey.action': { en: "Check access", fr: "Vérifier l’accès" },
+  'phone.uncertainKey.short': { en: "Check", fr: "Vérifier" },
+  'phone.uncertainKey': { en: "Check whether this phone is authorized.", fr: "Vérifie si ce téléphone est autorisé." }, 'phone.uncertainKey.action': { en: "Check access", fr: "Vérifier l’accès" },
   'phone.registered': { en: "Registered fingerprint · {f}. You can return to the session list.", fr: "Empreinte enregistrée · {f}. Tu peux revenir à la liste des sessions." }, 'phone.registered.action': { en: "Back", fr: "Retour" },
   'phone.compare': { en: "To compare on your workstation:", fr: "Pour comparer sur ton poste :" },
   'phone.disclosure': { en: "You can control these sessions here. The site receives what is displayed and what you type, secrets included. For a conversation, it also receives its messages and actions, past and future.", fr: "Tu peux piloter ces sessions ici. Le site reçoit ce qui s’affiche et ce que tu tapes, secrets compris. Pour une conversation, il reçoit aussi ses messages et ses actions, passés et futurs." },
@@ -96,6 +98,7 @@ export const messages = {
   'link.reconnect': { en: 'Reconnect', fr: 'Reconnecter' },
 
   // Stop everything
+  'stop.short': { en: "Disconnect", fr: "Couper" },
   'stop.remote': { en: 'Disconnect Remote', fr: 'Couper Remote' },
   'stop.allName': { en: 'Disconnect Remote', fr: 'Couper Remote' },
   'confirmation.confirm': { en: 'Confirm', fr: 'Valider' },
@@ -119,6 +122,10 @@ export const messages = {
 
   // A quarantine, and the lift of a lock. No passkey opens a site whose key was revoked: it takes a new installation.
   'lock.quarantined': { en: 'Two connections used the same key. Check the workstation. If the key was revoked, the site will stay closed until a new installation.', fr: 'Deux connexions ont utilisé la même clé. Vérifie le poste. Si la clé a été révoquée, le site restera fermé jusqu’à une nouvelle installation.' },
+  'recover.reactivate.short': { en: "Reopen", fr: "Rouvrir" },
+  'recover.unquarantine.short': { en: "Leave", fr: "Quitter" },
+  'recover.reactivate.explain': { en: "You will be asked for your passkey to reopen Remote.", fr: "Ta passkey sera demandée pour rouvrir Remote." },
+  'recover.unquarantine.explain': { en: "You will be asked for your passkey to leave quarantine and reopen remote access.", fr: "Ta passkey sera demandée pour quitter la quarantaine et rouvrir l’accès distant." },
   'recover.reactivate': { en: 'Reopen with my passkey', fr: 'Rouvrir avec ma passkey' },
   'recover.unquarantine': { en: 'Leave quarantine (passkey)', fr: 'Quitter la quarantaine (passkey)' },
   'recover.now.reactivate': { en: 'Reopening.', fr: 'Réouverture.' },
@@ -171,6 +178,8 @@ export const messages = {
   'stepUp.page.expired': { en: 'Confirmation timed out. Close this window and try again from the Remote tab.', fr: 'Délai de confirmation dépassé. Ferme cette fenêtre et réessaie depuis l’onglet Remote.' },
 
   // Control of a terminal, named after the states of the broker
+  'control.take.short': { en: "Control", fr: "Contrôler" },
+  'control.release.short': { en: "Release", fr: "Rendre" },
   'control.take': { en: 'Take control', fr: 'Prendre le contrôle' },
   'control.takeAgain': { en: 'Resume', fr: 'Reprendre' },
   'control.checked': { en: 'Resume', fr: 'Reprendre' },
@@ -333,6 +342,7 @@ export const messages = {
   // Empty page
   'empty.resuming': { en: 'The site resumes by itself.', fr: 'Le site reprend seul.' },
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
+  'empty.dismissText.short': { en: "Erase", fr: "Effacer" },
   'empty.dismissText': { en: 'Erase this text', fr: 'Effacer ce texte' },
   'empty.textOf': { en: 'Text written for “{name}”', fr: 'Texte écrit pour «\u00a0{name}\u00a0»' },
   'empty.textKept': { en: 'Could not copy the text written for “{name}”.', fr: 'Impossible de copier le texte écrit pour «\u00a0{name}\u00a0».' },
@@ -341,6 +351,7 @@ export const messages = {
   'empty.waiting': { en: 'No sessions available', fr: 'Aucune session disponible' },
 
   // Terminal
+  'terminal.close.short': { en: "Close", fr: "Fermer" },
   'terminal.close': { en: 'Close terminal', fr: 'Fermer le terminal' },
   'terminal.opening': { en: 'Opening terminal…', fr: 'Ouverture du terminal…' },
   'terminal.past': {

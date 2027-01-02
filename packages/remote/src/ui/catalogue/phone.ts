@@ -1,6 +1,6 @@
 import type { PhoneArgs, PhoneGrants, PhoneOp, PhoneValue } from '#cluster-mesh/trunk';
 import { messages, type MessageKey } from '../i18n/messages.ts';
-import { setLabel, setText, type Values } from '../i18n/text.ts';
+import { setActionText, setLabel, setText, type Values } from '../i18n/text.ts';
 import { createPhoneKey, phoneChallenge, phoneOrigin, usePhoneKey } from '../phone-key.ts';
 import { action } from '../session-controls/view.ts';
 
@@ -115,7 +115,7 @@ export function phonePanel(doc: Document, send: typeof fetch, changed: () => voi
       next();
     };
     // After a share the way back is a plain button: nothing invites to it.
-    action(bar, main, tap(next), done ? 'secondary' : 'primary');
+    setActionText(action(bar, null, tap(next), done ? 'secondary' : 'primary'), main);
     for (const [key, other] of others) action(bar, key, tap(other));
     if (receipt && !done) {
       undoing.append(says(receipt.length === 1 ? 'phone.oneShared' : 'phone.success', { n: receipt.length }));

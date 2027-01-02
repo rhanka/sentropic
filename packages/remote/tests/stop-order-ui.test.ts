@@ -5,7 +5,7 @@ import { button, openConversation, work } from './fixtures/ui/browser.ts';
 import { settled, stopSite } from './fixtures/ui/stop-site.ts';
 
 const writing = [messages['stop.writing'].en];
-const done = [messages['stop.done'].en, messages['recover.reactivate'].en];
+const done = [messages['stop.done'].en, messages['recover.reactivate.explain'].en, messages['recover.reactivate.short'].en];
 const doubt = messages['stop.noAnswer'].en;
 const opens = /^(term\.open|resume)$/;
 /** After a cut: the link of the page is asked for again before the stop is. */

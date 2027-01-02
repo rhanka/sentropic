@@ -73,7 +73,7 @@ test('each reason of the site has its own sentence and a way out, in both langua
     if (CONTROL.includes(code)) page.sockets[0].emit(opened);
     page.refuse(code);
     assert.equal(page.said(), en(sentence(code)));
-    assert.ok(page.offered().includes(CONTROL.includes(code) ? 'Close terminal' : 'Back'), code);
+    assert.ok(page.offered().includes(CONTROL.includes(code) ? 'Close' : 'Back'), code);
     if (way) assert.ok(page.offered().includes(way), `${code}: ${page.offered()}`);
     else assert.equal(page.offered().includes('Try again'), false, code);
     assert.equal(page.root.textContent!.includes(code), false, code);
@@ -102,7 +102,7 @@ test('another try takes another channel, and what was written waits in its field
   assert.equal(page.root.querySelector('#conversation [role=status]')!.textContent, page.said());
   page.tap('Try again');
   assert.deepEqual([page.said(), page.sent('term.open').map(({ ch }) => ch)], ['Opening terminal…', [2, 3]]);
-  assert.ok(page.offered().includes('Close terminal'));
+  assert.ok(page.offered().includes('Close'));
   page.refuse('capacity', true);
   assert.equal(page.said(), 'Opening terminal…', 'a late answer to the first try says nothing of this one');
   page.sockets[0].emit({ ...opened, ch: 3 });
@@ -327,7 +327,7 @@ test('a stop ends every terminal, and nothing opens one again by itself after it
     assert.deepEqual([page.said(), page.asked().length], [en('terminal.closedByStop'), count], name + ': its row only leads back to it');
     socket.emit(site(undefined, '3'));
     const away = name === 'one that waits for its workstation';
-    assert.deepEqual([page.said(), page.offered().includes('Open again'), page.offered().includes('Take control')],
+    assert.deepEqual([page.said(), page.offered().includes('Open again'), page.offered().includes('Control')],
       [away ? waits : en('terminal.closedByStop'), !away, false], name);
     t.mock.timers.tick(60 * 60_000);
     assert.equal(page.asked().length, count, name);
@@ -483,13 +483,13 @@ test('while the site makes sure of its place, the page says that it waits, and o
   const page = open(t);
   const [socket] = page.sockets;
   const pause = site(undefined, '2', holds);
-  const now = () => [page.said(), page.offered().filter((name) => name === 'Take control' || name === 'Resume')];
+  const now = () => [page.said(), page.offered().filter((name) => name === 'Control' || name === 'Resume')];
   socket.emit(opened);
   socket.emit(pause);
   assert.deepEqual(now(), [en('terminal.resuming'), []]);
   socket.emit(site(undefined, '2', { controlGrant: true }));
-  assert.deepEqual(now(), ['Viewing only', ['Take control']]);
-  page.tap('Take control');
+  assert.deepEqual(now(), ['Viewing only', ['Control']]);
+  page.tap('Control');
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
   assert.equal(page.said(), 'You have control');
   for (let time = 0; time < 2; time++) {
@@ -589,7 +589,7 @@ test('once the cause of its end has passed, a closed terminal no longer tells it
     const [again, ...more] = page.asked() as { t: string; ch: number; afterSeq: number | null }[];
     assert.deepEqual([again.t, again.afterSeq, more.length], ['term.open', null, 0], 'all of its output is asked for, once');
     page.sockets[2].emit({ ...opened, ch: again.ch });
-    assert.deepEqual([page.said(), page.offered().includes('Open again'), page.offered().includes('Take control')], ['Viewing only', false, true]);
+    assert.deepEqual([page.said(), page.offered().includes('Open again'), page.offered().includes('Control')], ['Viewing only', false, true]);
   }
 });
 
@@ -658,7 +658,7 @@ test('a terminal that waits for the list of another server leaves a way out when
   assert.deepEqual(now(), [en('workstation.late'), false, 1, 'hello']);
   page.list(1);
   next.emit({ ...opened, ch: page.asked()[1].ch });
-  assert.deepEqual([now(), page.offered().includes('Take control')], [['Viewing only', false, 2, 'hello'], true]);
+  assert.deepEqual([now(), page.offered().includes('Control')], [['Viewing only', false, 2, 'hello'], true]);
 });
 
 test('a terminal that opens on a tap before the list of another server came can be used at once', (t) => {
@@ -673,7 +673,7 @@ test('a terminal that opens on a tap before the list of another server came can 
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
   page.tap('Try again');
   page.sockets[1].emit({ ...opened, ch: page.asked()[0].ch });
-  assert.deepEqual([page.said(), page.offered().includes('Take control')], ['Viewing only', true]);
+  assert.deepEqual([page.said(), page.offered().includes('Control')], ['Viewing only', true]);
 });
 
 test('a session that closed opens again from its row in the list, and the row of an open one asks for nothing', (t) => {

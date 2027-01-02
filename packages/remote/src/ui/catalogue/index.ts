@@ -5,7 +5,7 @@ import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { defineElements } from '../ds/elements.ts';
 import { sign } from '../ds/icons.ts';
-import { localeOf, localizeTexts, setLabel, setText, t } from '../i18n/text.ts';
+import { localeOf, localizeTexts, setActionText, setLabel, setText, t } from '../i18n/text.ts';
 import { action, confirmation } from '../session-controls/view.ts';
 import type { RecoveryChallenge } from '../step-up/port.ts';
 import { readRecoveryChallenge } from '../step-up/port.ts';
@@ -128,7 +128,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       catch { setText(from, 'empty.textKept', { name }); }
     });
     setLabel(restore, 'chat.takeBackLabel');
-    action(item, 'empty.dismissText', dismiss);
+    setActionText(action(item, null, dismiss), 'empty.dismissText');
     if (digest) returnedTexts.set(digest, item);
     notice.append(item);
   }

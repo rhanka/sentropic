@@ -119,6 +119,8 @@ test('the stop is never disabled: while one is sent, it leads to its progress', 
   const { calls, header, opener, panel, root } = mount(t);
   assert.equal(panel('account-actions').hidden, true);
   const stop = button(root, 'Disconnect Remote');
+  assert.equal(stop.textContent?.trim(), 'Disconnect');
+  assert.equal(stop.previousElementSibling?.textContent, 'Cuts remote access here. To reopen it, you will need your passkey.');
   opener('account-actions').click();
   stop.click();
   header.busy(true);

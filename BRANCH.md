@@ -14,6 +14,7 @@
   - `BRANCH.md`
   - `packages/remote/src/ui/**`
   - `packages/remote/tests/**`
+  - `packages/site-header/src/**`
   - `packages/pages/shell/svelte/src/**`
   - `packages/pages/tests/**`
   - `packages/auth-ui/src/**`
@@ -64,5 +65,9 @@
   - [x] Update the Auth presets and IdP actions.
   - [x] Update the matching Auth browser selectors.
   - [x] Run `make test-auth-ui` and check the Auth browser assertions.
+- [x] **Follow-up — Remaining action labels**
+  - [x] Keep the complete accessible names and the stop and recovery instructions.
+  - [x] Shorten Pages actions and group comment export formats on desktop and mobile.
+  - [x] Shorten the remaining Auth actions in both presets.
 - [x] **Lot 4 — Final validation**
   - [x] Verify scope and open a draft pull request.
