@@ -75,6 +75,7 @@
   // and a moved writes mark loads the comments again.
   let followState = $state<ReaderFollowState | null>(null);
   let followPoll: ReaderFollow | undefined;
+  let readerId = crypto.randomUUID();
   $effect(() => { const open = panelOpen; followPoll?.setOpen(open); });
   // Unsent texts live here, not in ReviewCapture: a republication unmounts
   // the reading view, and only the Reader outlives it. `writing` counts the
@@ -664,7 +665,8 @@
     const awaited = () => !disposed && generation === reviewGeneration && turn === lastListing;
     expectComments(reloadComments);
     try {
-      const rows = await client.list(awaited, () => { if (awaited()) commentsWait.answered(); });
+      let partial = false;
+      const rows = await client.list(awaited, () => { if (awaited()) commentsWait.answered(); }, () => { partial = true; });
       if (awaited()) {
         const known = new Map(comments.map(row => [row.id, row]));
         if (afterApproval || rows.some(row => {
@@ -677,10 +679,11 @@
         }
         comments = rows;
         commentsListed = true;
-        commentsFailed = false;
-        commentError = '';
+        commentsFailed = partial;
+        commentError = partial ? get(translate)('Certains commentaires n’ont pas pu être chargés.', 'Some comments could not be loaded.') : '';
         commentErrorSignIn = false;
-        if (uncertain) writeUncertain = false;
+        retryComments = partial ? reloadComments : undefined;
+        if (uncertain && !partial) writeUncertain = false;
       }
     } catch (cause) {
       if (awaited()) {
@@ -766,25 +769,32 @@
   // longer reads twice, with the Alert buried under the Drawer at 360 px
   // (R2-N1). A failed relist after a successful write only records the
   // listing error: the write itself must not read as failed.
-  async function writeComment(run: () => Promise<void | ReaderRow>, kind: CommentWrite = 'post') {
+  type UpdateComments = (rows: ReaderRow[]) => ReaderRow[];
+  async function writeComment(run: () => Promise<void | ReaderRow | UpdateComments>, kind: CommentWrite = 'post') {
     const generation = reviewGeneration;
     try {
-      const row = await run();
+      const saved = await run();
       if (disposed) return;
       if (generation !== reviewGeneration) return await reloadComments();
-      if (row) {
-        const current = appendComment(row);
-        if (kind !== 'edit') {
-          if (!current) void reloadComments();
-          return;
-        }
+      if (saved) {
+        const current = typeof saved === 'function' ? updateComments(saved) : kind === 'edit'
+          ? updateComments(rows => rows.map(row => row.id === saved.id ? saved : row))
+          : appendComment(saved);
+        if (!current) void reloadComments();
+        return;
       }
     } catch (cause) {
       if (cause instanceof CommentsRequestError && cause.code === 'person_mismatch') {
         await recoverCommentPerson(cause);
         throw new Error(commentsWriteError(new CommentsRequestError(401), kind));
       }
-      if (!(cause instanceof CommentsRequestError && cause.status < 500)) writeUncertain = true;
+      if (disposed || generation !== reviewGeneration) throw new Error(commentsWriteError(cause, kind));
+      if (!(cause instanceof CommentsRequestError && cause.status < 500 && cause.status !== 408)) {
+        // A request that settles after this reload must still move the poll mark.
+        readerId = crypto.randomUUID();
+        writeUncertain = true;
+        void reloadComments();
+      }
       // An edit or a delete refused because the page is out of date: show the current state before the next try.
       if ((kind === 'edit' || kind === 'delete') && cause instanceof CommentsRequestError &&
           [403, 404, 409].includes(cause.status)) await reloadComments();
@@ -793,12 +803,16 @@
     await reloadComments();
   }
 
-  function appendComment(row: ReaderRow) {
+  function updateComments(update: UpdateComments) {
     const current = commentsListed && !commentsFailed && !commentsWait.running() && !writeUncertain;
     lastListing++;
     commentsWait.end();
-    comments = [...comments.filter((item) => item.id !== row.id), row];
+    comments = update(comments);
     return current;
+  }
+
+  function appendComment(row: ReaderRow) {
+    return updateComments(rows => [...rows.filter(item => item.id !== row.id), row]);
   }
 
   // Without a comments client the callbacks below are unreachable (they are
@@ -813,6 +827,11 @@
   async function sendNew(run: () => Promise<void | ReaderRow>) {
     writing += 1;
     try { await writeComment(run); } finally { writing -= 1; }
+  }
+
+  export function outboxReaderId(record: OutboxRecord) {
+    if (!disposed && record.pageId === (gate?.artifactId ?? artifactId) && record.person === account?.person &&
+        record.releaseId === commentsClient?.context.releaseId) return readerId;
   }
 
   export function showSentComment(record: OutboxRecord, receipt?: Record<string, unknown>) {
@@ -866,13 +885,23 @@
 
   function deleteComment(commentId: string) {
     const client = commentsClient;
-    return writeComment(() => client ? client.remove(commentId) : missingClient(), 'delete');
+    return writeComment(async () => {
+      if (!client) return missingClient();
+      await client.remove(commentId);
+      return rows => rows.filter(row => row.id !== commentId);
+    }, 'delete');
   }
 
-  function closeThread(threadId: string) {
+  function setThreadClosed(threadId: string, closed: boolean) {
     const client = commentsClient;
-    return writeComment(() => client ? client.setClosed(threadId, true) : missingClient(), 'resolve');
+    return writeComment(async () => {
+      if (!client) return missingClient();
+      if (await client.setClosed(threadId, closed))
+        return rows => rows.map(row => row.threadId === threadId ? { ...row, state: closed ? 'closed' : 'open' } : row);
+    }, closed ? 'resolve' : 'reopen');
   }
+
+  const closeThread = (threadId: string) => setThreadClosed(threadId, true);
 
   async function setFollowStopped(stopped: boolean) {
     const client = commentsClient;
@@ -881,10 +910,7 @@
     await followPoll?.askNow();
   }
 
-  function reopenThread(threadId: string) {
-    const client = commentsClient;
-    return writeComment(() => client ? client.setClosed(threadId, false) : missingClient(), 'reopen');
-  }
+  const reopenThread = (threadId: string) => setThreadClosed(threadId, false);
 
   setContext<() => ApproveComment | undefined>(approveCommentContext, () => canLifecycle ? approveComment : undefined);
 
@@ -1013,19 +1039,19 @@
       const awaited = () => !disposed && generation === reviewGeneration && turn === lastOpening;
       expectComments(openComments);
       try {
-        const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId, person), awaited);
+        const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId, person, readerId), awaited);
         if (!awaited()) return;
         if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
           commentsClient = openReaderComments(id, access.releaseId, {
-            ...context, principalLabel: ownName, person,
+            ...context, principalLabel: ownName, person, readerId: () => readerId,
           }, retryDrafts);
           followState = normalizeFollow(context.follow);
           if (followState || normalizeWrites(context.writes) !== null) {
             followPoll?.stop();
             followPoll = createReaderFollow({
               ask: async () => {
-                const next = await fetchCommentsContext(id, access.releaseId);
+                const next = await fetchCommentsContext(id, access.releaseId, undefined, readerId);
                 if (next.releaseId !== access.releaseId) throw new CommentsRequestError(503);
                 const writes = normalizeWrites(next.writes);
                 const follow = normalizeFollow(next.follow);

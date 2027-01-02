@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { THREADS_BULK_TAIL } from '../server/comments/bulk-read.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { commentsClient } from './fixtures/v0/comments-client.ts';
 import { startReaderStack } from './fixtures/v0/reader-stack.ts';
@@ -90,8 +91,12 @@ test('approval preserves drafts and reports success, failure and changed text fo
     assert.equal(attempts, 1, 'a double click sends one approval');
     await page.unroute(doorsRevision);
 
-    const listingUrl = `**/api/comments/${artifactId}/threads/${threadId}/comments?*`;
-    await page.route(listingUrl, route => route.fulfill({ status: 500, json: { code: 'internal_error' } }));
+    const listingUrl = `**/api/comments/${artifactId}${THREADS_BULK_TAIL}`;
+    let failedListings = 0;
+    await page.route(listingUrl, route => {
+      failedListings++;
+      return route.fulfill({ status: 500, json: { code: 'internal_error' } });
+    });
     await approve.focus();
     await page.keyboard.press('Enter');
     await doors.getByTitle(/Written by an AI, approved by you on/).waitFor();
@@ -101,6 +106,7 @@ test('approval preserves drafts and reports success, failure and changed text fo
     assert.equal(await doors.getByText('edited', { exact: true }).count(), 0);
     assert.equal(await approve.count(), 0);
     assert.equal(await page.getByRole('status').filter({ hasText: 'Text approved.' }).count(), 1);
+    assert.ok(failedListings > 0, 'approval succeeds even when the bulk refresh fails');
     await page.unroute(listingUrl);
     const kept = page.getByRole('status').getByText('Your draft is kept', { exact: true });
     await kept.waitFor();
@@ -146,13 +152,17 @@ test('approval preserves drafts and reports success, failure and changed text fo
     const pendingListing = holdResponse();
     await page.route(listingUrl, async route => {
       await pendingListing.held;
-      const response = await siteClient.get(`/threads/${threadId}/comments?limit=100`);
+      const response = await siteClient.get(THREADS_BULK_TAIL);
       assert.equal(response.status, 200, response.body);
       const listing = JSON.parse(response.body);
-      const head = listing.records.find((record: { commentId: string }) => record.commentId === staleId);
+      const thread = listing.threads.find((candidate: { threadId: string }) => candidate.threadId === threadId);
+      assert.ok(thread?.comments, 'the bulk page contains the open thread');
+      const head = thread.comments.records.find((record: { commentId: string }) => record.commentId === staleId);
+      assert.ok(head);
       head.hash = 'replacement-head';
       head.body.text = 'Lunch is at one.';
-      const unattributed = listing.records.find((record: { commentId: string }) => record.commentId === unknown);
+      const unattributed = thread.comments.records.find((record: { commentId: string }) => record.commentId === unknown);
+      assert.ok(unattributed);
       delete unattributed.provenance.attribution;
       await route.fulfill({ json: listing });
     });

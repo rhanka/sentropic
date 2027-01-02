@@ -27,6 +27,7 @@ import { get } from 'svelte/store';
 import { decodeAnchor, resolveAuthorshipFromFallback, type Comment, type CommentState, type ReviewComment } from '@sentropic/design-system-review-core';
 import type { CommentLayerCreatePayload } from '@sentropic/design-system-svelte';
 import { fetchThreads, type AssembledThread, type ListingPage, type ListingReader } from '../../../server/comments/assemble.ts';
+import { THREADS_BULK_TAIL, projectLifecycle, type BulkCommentsPage, type BulkThreadPage, type LifecyclePage } from '../../../server/comments/bulk-read.ts';
 import { approvalOf, originOf, type CommentApproval, type CommentOrigin } from '../../../core/src/review/origin.ts';
 import { translate } from './locale.ts';
 import type { FollowWrites, ReaderFollowState } from './reader-follow.ts';
@@ -60,6 +61,7 @@ export interface CommentsContext {
   // mount); the legacy mount answers 404 there, so the UI must hide
   // Resolve/Reopen for it (PR #53 M3).
   lifecycle: boolean;
+  bulkRead?: boolean;
   /** The listener line and the writes mark, for the page owner only. */
   follow?: ReaderFollowState | null;
   writes?: FollowWrites;
@@ -130,7 +132,7 @@ export type PreparedComment = PreparedCreate | PreparedReply;
 export interface ReaderComments {
   readonly context: CommentsContext;
   /** `answered` is called for each successful answer of the attempt under way. */
-  list(awaited?: () => boolean, answered?: () => void): Promise<ReaderRow[]>;
+  list(awaited?: () => boolean, answered?: () => void, incomplete?: () => void): Promise<ReaderRow[]>;
   create(payload: ReaderPost): Promise<ReaderRow | undefined>;
   reply(threadId: string, body: string): Promise<ReaderRow | undefined>;
   prepareCreate(payload: ReaderPost): Promise<PreparedCreate | undefined>;
@@ -140,15 +142,16 @@ export interface ReaderComments {
   edit(commentId: string, body: string): Promise<ReaderRow | undefined>;
   /** Final deletion of one comment; the replies of its thread stay. */
   remove(commentId: string): Promise<void>;
-  setClosed(threadId: string, closed: boolean): Promise<void>;
+  setClosed(threadId: string, closed: boolean): Promise<boolean>;
   approve(commentId: string, revision: string, body: string): Promise<ReaderRow | undefined>;
   /** Stops or resumes the sending of the waiting comments to a session. */
   setFollowStopped(stopped: boolean): Promise<void>;
 }
 
-export async function fetchCommentsContext(pageId: string, releaseId: string, person?: string): Promise<CommentsContext> {
+export async function fetchCommentsContext(pageId: string, releaseId: string, person?: string, readerId?: string): Promise<CommentsContext> {
   const response = await fetch(`/api/comments/${encodeURIComponent(pageId)}/context`, {
-    credentials: 'same-origin', headers: { 'x-pages-release': releaseId, ...(person ? { 'x-pages-person': person } : {}) },
+    credentials: 'same-origin', headers: { 'x-pages-release': releaseId, ...(person ? { 'x-pages-person': person } : {}),
+      ...(readerId ? { 'x-pages-reader': readerId } : {}) },
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
@@ -167,7 +170,7 @@ export async function retryCommentRead<T>(read: () => Promise<T>, awaited: () =>
   }
 }
 
-export function openReaderComments(pageId: string, releaseId: string, context: CommentsContext,
+export function openReaderComments(pageId: string, releaseId: string, context: CommentsContext & { readerId?: () => string },
   keptDrafts: Map<string, object> = new Map(), timeoutMs = 20_000): ReaderComments {
   const mount = `/api/comments/${encodeURIComponent(pageId)}`;
   const releaseHeaders = { 'x-pages-release': releaseId, ...(context.person ? { 'x-pages-person': context.person } : {}) };
@@ -179,6 +182,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // refresh the maps for the action just taken.
   const lifecycleHeads = new Map<string, string>();
   const closedThreads = new Map<string, boolean>();
+  let unreadLifecycle = new Set<string>();
   let threads = new Map<string, AssembledThread>();
   let comments = new Map<string, CommentMeta>();
   // Labels cache: a failed /labels read keeps the last good names instead of
@@ -187,13 +191,15 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
 
   // A refused write is sent again as it was, with its idempotency key: the server records it once.
   async function request(path: string, body?: object): Promise<Response> {
+    const readerId = body === undefined ? undefined : context.readerId?.();
     const send = () => fetch(mount + path, {
       credentials: 'same-origin',
       // A silent connection drop must end the send (keeping its retry ids)
       // instead of locking the dialog until a reload loses the text.
       signal: AbortSignal.timeout(timeoutMs),
       method: body === undefined ? 'GET' : 'POST',
-      headers: { ...releaseHeaders, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { ...releaseHeaders, ...(body === undefined ? {} : { 'Content-Type': 'application/json',
+        ...(readerId ? { 'x-pages-reader': readerId } : {}) }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (body === undefined) return send();
@@ -233,7 +239,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // to exhaustion, then derive the closed flag and the head hash the next
   // close/reopen must pin its `expected` to. Unknown actions leave the prior
   // state; tombstoned threads read closed.
-  async function readLifecycle(threadId: string, answered: () => void): Promise<{ closed: boolean; head: string | null }> {
+  async function readLifecycle(threadId: string, answered: () => void, initial?: LifecyclePage): Promise<{ closed: boolean; head: string | null }> {
     let closed = false;
     let head: string | null = null;
     const seen = new Set<string>();
@@ -241,18 +247,19 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     for (;;) {
       const params = new URLSearchParams({ limit: '100' });
       if (cursor) params.set('cursor', cursor);
-      const page = await expectOk<ListingPage>(await request(`/threads/${encodeURIComponent(threadId)}/lifecycle?${params}`));
-      answered();
-      if (!page || !Array.isArray(page.records)) throw new CommentsRequestError(503);
-      for (const record of page.records) {
-        if (!record || record.kind !== 'lifecycle-event') continue;
-        if (typeof record.hash === 'string' && record.hash.length > 0) head = record.hash;
-        if (record.action === 'archive' || record.action === 'tombstone') closed = true;
-        else if (record.action === 'restore') closed = false;
+      let state = initial;
+      if (!state) {
+        const page = await expectOk<ListingPage>(await request(`/threads/${encodeURIComponent(threadId)}/lifecycle?${params}`));
+        answered();
+        if (!page || !Array.isArray(page.records)) throw new CommentsRequestError(503);
+        state = projectLifecycle(page);
       }
-      if (page.nextCursor === null || typeof page.nextCursor !== 'string' || seen.has(page.nextCursor)) break;
-      seen.add(page.nextCursor);
-      cursor = page.nextCursor;
+      initial = undefined;
+      closed = state.closed ?? closed;
+      head = state.head ?? head;
+      if (typeof state.nextCursor !== 'string' || seen.has(state.nextCursor)) break;
+      seen.add(state.nextCursor);
+      cursor = state.nextCursor;
     }
     return { closed, head };
   }
@@ -260,21 +267,49 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // Two listings can run at once, and the older one end last: what writes pin comes from the last one asked for.
   let lastList = 0;
 
-  async function list(answered: () => void = () => {}): Promise<ReaderRow[]> {
+  async function list(answered: () => void = () => {}, incomplete: () => void = () => {}): Promise<ReaderRow[]> {
     const turn = ++lastList;
     const commentMeta = new Map<string, CommentMeta>();
+    const bulk = new Map<string, BulkThreadPage>();
+    const unavailableStates = new Set<string>();
+    let useBulk = context.bulkRead === true;
+    let partial = false;
+    const recoverable = (error: unknown) => !(error instanceof CommentsRequestError) || error.status >= 500;
+    const missing = () => { partial = true; return { records: [], nextCursor: null }; };
+    const resourceTail = `/threads/by-resource?${new URLSearchParams({ namespace: resource.namespace, kind: resource.kind, id: resource.id })}`;
+    const readPage: ListingReader = async (entry, cursor) => {
+      const params = new URLSearchParams({ limit: '100' });
+      if (cursor) params.set('cursor', cursor);
+      if (entry.kind === 'by-resource' && useBulk) {
+        const response = await request(THREADS_BULK_TAIL + (cursor ? `?${new URLSearchParams({ cursor })}` : ''));
+        if (response.status === 404 && !cursor) useBulk = false;
+        else {
+          const page = await expectOk<BulkCommentsPage>(response);
+          for (const thread of page.threads) bulk.set(thread.threadId, thread);
+          answered();
+          return page;
+        }
+      }
+      if (entry.kind === 'by-thread' && !cursor && useBulk) return bulk.get(entry.threadId)?.comments ?? missing();
+      const tail = entry.kind === 'by-resource' ? `${resourceTail}&${params}`
+        : `/threads/${encodeURIComponent(entry.threadId)}/comments?${params}`;
+      const page = await expectOk<ListingPage>(await request(tail));
+      answered();
+      return page;
+    };
     // The production listing reader: LST1 by-resource, then LST2 by-thread,
     // paged by the assembler itself. Comment head metadata (author, first
     // registration time) is captured from the same LST2 records; a malformed
     // head never breaks the listing, it is skipped (PR #53 MINOR 6).
     const read: ListingReader = async (entry, cursor) => {
-      const params = new URLSearchParams({ limit: '100' });
-      if (cursor) params.set('cursor', cursor);
-      const tail = entry.kind === 'by-resource'
-        ? `/threads/by-resource?namespace=${encodeURIComponent(resource.namespace)}&kind=${encodeURIComponent(resource.kind)}&id=${encodeURIComponent(resource.id)}&${params}`
-        : `/threads/${encodeURIComponent(entry.threadId)}/comments?${params}`;
-      const page = await expectOk<ListingPage>(await request(tail));
-      answered();
+      let page: ListingPage;
+      try {
+        page = await readPage(entry, cursor);
+        if (!Array.isArray(page.records)) throw new CommentsRequestError(503);
+      } catch (error) {
+        if ((entry.kind === 'by-thread' || cursor !== null) && recoverable(error)) return missing();
+        throw error;
+      }
       for (const [index, record] of page.records.entries()) {
         if (!record || record.kind !== 'comment-revision') continue;
         const registration = record.provenance?.registration;
@@ -296,37 +331,52 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       threads = new Map(assembled.map((thread) => [thread.threadId, thread]));
       comments = commentMeta;
     }
-    // Reconstruct lifecycle state from the server, in the same bounded batches
-    // of 8 concurrent reads the assembler uses (PR #53 B1).
+    // Complete lifecycle chains that did not fit in the bulk page, or read them
+    // individually when the server did not advertise bulk reads.
     for (let i = 0; i < assembled.length; i += 8) {
-      const states = await Promise.all(assembled.slice(i, i + 8).map(async (thread) => ({
-        threadId: thread.threadId, state: await readLifecycle(thread.threadId, answered),
-      })));
+      const states = await Promise.all(assembled.slice(i, i + 8).map(async ({ threadId }) => {
+        const initial = bulk.get(threadId)?.lifecycle;
+        try {
+          if (useBulk && !initial) throw new CommentsRequestError(503);
+          return { threadId, state: await readLifecycle(threadId, answered, initial ?? undefined) };
+        } catch (error) {
+          if (!recoverable(error)) throw error;
+          partial = true;
+          unavailableStates.add(threadId);
+          return { threadId, state: null };
+        }
+      }));
       for (const { threadId, state } of turn === lastList ? states : []) {
+        if (!state) continue;
         closedThreads.set(threadId, state.closed);
         if (state.head !== null) lifecycleHeads.set(threadId, state.head);
         else lifecycleHeads.delete(threadId);
       }
     }
+    if (turn === lastList) unreadLifecycle = unavailableStates;
     // labels read: once per list(), for the distinct principals of the rows.
     const principals = [...new Set([...commentMeta.values()].map((meta) => meta.principal).filter((p) => p.length > 0))];
     if (principals.length) {
       const query = principals.map((principal) => `principal=${encodeURIComponent(principal)}`).join('&');
-      const response = await request(`/labels?${query}`);
-      if (response.ok) {
+      const response = await request(`/labels?${query}`).catch(() => null);
+      if (response?.ok) {
         labelCache = { ...labelCache, ...(await response.json() as Record<string, string>) };
         answered();
       }
+      if (!response || response.status >= 500) partial = true;
     }
-    return rowsFor(assembled,commentMeta);
+    const rows = rowsFor(assembled,commentMeta);
+    if (partial && !rows.length) throw new CommentsRequestError(503);
+    if (partial) incomplete();
+    return rows;
   }
 
-  function listAgain(awaited = () => true, answered = () => {}): Promise<ReaderRow[]> {
+  function listAgain(awaited = () => true, answered = () => {}, incomplete = () => {}): Promise<ReaderRow[]> {
     let attempt = 0;
     return retryCommentRead(() => {
       const mine = ++attempt;
       // A failed attempt leaves calls behind: their answers say nothing about the next one.
-      return list(() => { if (mine === attempt) answered(); });
+      return list(() => { if (mine === attempt) answered(); }, incomplete);
     }, awaited);
   }
 
@@ -578,7 +628,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     const thread = [...threads.values()].find(({ rows }) => rows.some((row) => row.commentId === commentId));
     const row = thread?.rows.find((entry) => entry.commentId === commentId);
     if (!meta || !thread || !row) throw new CommentsRequestError(404, 'not_found');
-    if (row.text === body) return;
+    if (row.text === body) return rowsFor([thread], new Map([[commentId, meta]]))[0];
     const saved = await post(`/${encodeURIComponent(commentId)}/revisions`, {
       scope: context.scope, decisionRef: '', expected: { kind: 'revision', revisionHash: meta.hash },
       // The same text on the same revision replays; another text is another command.
@@ -591,7 +641,8 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         provenance: { attribution: context.attribution },
       },
     });
-    return applyRevision(thread, meta, commentId, body, saved);
+    if (typeof saved?.hash !== 'string' || !saved.hash) return;
+    return applyRevision(threads.get(thread.threadId) ?? thread, meta, commentId, body, saved);
   }
 
   function applyRevision(thread: AssembledThread, meta: CommentMeta, commentId: string, body: string, saved: Record<string, unknown>) {
@@ -618,6 +669,12 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       scope: context.scope, objectKind: 'comment', objectId: commentId, action: 'tombstone', archiveKind: null,
       reason: null, decisionRef: '', idempotencyKey: `delete:${commentId}`, expected: CREATION,
     });
+    lastList++;
+    comments.delete(commentId);
+    for (const [id, thread] of threads) {
+      if (thread.rows.some((row) => row.commentId === commentId))
+        threads.set(id, { ...thread, rows: thread.rows.filter((row) => row.commentId !== commentId) });
+    }
   }
 
   // The site revision route records an unchanged AI revision as an approval.
@@ -652,7 +709,8 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     await post('/follow', { stopped });
   }
 
-  async function setClosed(threadId: string, closed: boolean): Promise<void> {
+  async function setClosed(threadId: string, closed: boolean): Promise<boolean> {
+    if (unreadLifecycle.has(threadId)) throw new CommentsRequestError(503);
     const action = closed ? 'archive' : 'restore';
     const head = lifecycleHeads.get(threadId);
     const body = {
@@ -670,8 +728,11 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       expected: head ? { kind: 'revision', revisionHash: head } : CREATION,
     };
     const event = await post(`/threads/${encodeURIComponent(threadId)}/lifecycle`, body);
-    if (typeof event?.hash === 'string') lifecycleHeads.set(threadId, event.hash);
+    if (typeof event?.hash !== 'string' || !event.hash) return false;
+    lastList++;
+    lifecycleHeads.set(threadId, event.hash);
     closedThreads.set(threadId, closed);
+    return true;
   }
 
   const createDraft = (payload: ReaderPost) => payload.draftKey ? createRetryKey(payload.draftKey) : stableCreateDraft(payload);

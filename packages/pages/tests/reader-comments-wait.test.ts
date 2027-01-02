@@ -105,29 +105,27 @@ test('a listing reports each successful answer', async (t) => {
   assert.equal(answers, 5, 'the refused labels are not an answer');
 });
 
-test('an answer left over from a failed attempt is not reported', async (t) => {
+test('a failed thread does not discard the answer of a slower thread', async (t) => {
   let listings = 0;
   let leftover!: (response: Response) => void;
   t.mock.method(globalThis, 'fetch', (input: string | URL | Request) => {
     const path = String(input);
     if (path.includes('/by-resource')) {
       listings += 1;
-      // The second attempt is stuck.
-      return listings === 1 ? Promise.resolve(Response.json(listed)) : new Promise<Response>(() => {});
+      return Promise.resolve(Response.json(listed));
     }
     if (path.includes('/t1/')) return Promise.resolve(Response.json({ code: 'unavailable' }, { status: 503 }));
+    if (path.includes('/lifecycle') || path.includes('/labels')) return Promise.resolve(Response.json({ records: [], nextCursor: null }));
     return new Promise<Response>((resolve) => { leftover = resolve; });
   });
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const settle = async () => { for (let n = 0; n < 5; n += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
   let answers = 0;
-  void openReaderComments('page', 'edition', context).list(() => true, () => { answers += 1; });
-  await settle();
+  let incomplete = false;
+  const listing = openReaderComments('page', 'edition', context).list(() => true, () => { answers += 1; }, () => { incomplete = true; });
+  await new Promise((resolve) => { setImmediate(resolve); });
   assert.equal(answers, 1);
-  t.mock.timers.tick(500);
-  await settle();
-  assert.equal(listings, 2);
   leftover(Response.json(comment('2')));
-  await settle();
-  assert.equal(answers, 1);
+  assert.deepEqual((await listing).map(row => row.id), ['c2']);
+  assert.equal(listings, 1);
+  assert.equal(answers, 4);
+  assert.equal(incomplete, true);
 });

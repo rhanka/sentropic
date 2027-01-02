@@ -1,70 +1,66 @@
-# Feature: Create Pages comments through MCP
+# Feature: Update Pages comments in place after confirmed writes
 
 ## Objective
-
-- [ ] Let the signed-in page owner start AI-attributed page and element threads in a bounded batch.
+- [x] Keep the current comment list after confirmed add, reply, edit, delete, close, and reopen actions.
+- [x] Refresh after external writes and reconcile uncertain outcomes.
 
 ## Scope / Guardrails
-
-- [x] Work in tmp/pages-comment-create from origin/main.
-- [x] Use Docker through Make and ENV last. Keep the PR in draft.
+- [x] Work in `tmp/pages-comment-write` on `fix/pages-comments-write-inplace` from `origin/main`.
+- [x] Use Docker-backed Make targets and synthetic data with `ENV=test-pages-comment-write`.
+- [x] Open a draft PR after local tests pass.
 
 ## Branch Scope Boundaries (MANDATORY)
-
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/pages/server/v1/comments-create*.ts`
-  - `packages/pages/server/v1/comments-tool.ts`
-  - `packages/pages/server/v1/artifact-routes.ts`
-  - `packages/pages/server/v1/reader.ts`
-  - `packages/pages/server/v1/comments-authority.ts`
   - `packages/pages/server/comments/comments.ts`
-  - `packages/pages/server/comments/artifact-create*.ts`
-  - `packages/pages/docs/mcp.md`
-  - `packages/pages/tests/comments-mcp-create*.test.ts`
+  - `packages/pages/server/comments/page-writes.ts`
+  - `packages/pages/shell/svelte/src/Reader.svelte`
+  - `packages/pages/shell/svelte/src/App.svelte`
+  - `packages/pages/shell/svelte/src/reader-comments.ts`
+  - `packages/pages/shell/svelte/src/outbox.ts`
+  - `packages/pages/tests/page-writes.test.ts`
+  - `packages/pages/tests/reader-comments-late.test.ts`
+  - `packages/pages/tests/comments-edit-delete.test.ts`
+  - `packages/pages/tests/any-page-fallback.test.ts`
+  - `packages/pages/tests/artifact-frame.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
   - `packages/pages/shell/svelte/src/selection/**`
   - `packages/pages/core/src/review/anchor.ts`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql`
   - `.github/workflows/**`
 - **Exception process**:
-  - [ ] Record reason, impact and rollback in Feedback Loop if needed.
+  - [ ] Record rationale, impact, and rollback in the feedback loop if an exception is needed.
 
 ## Feedback Loop
+- [x] BR1499-EX1: Extend test scope to `artifact-frame.test.ts` so the draft retry case uses an unconfirmed close. Test fixture only. Roll back by reverting this exception and the fixture change together.
+- [x] BR1499-EX2: Integrate PR #1498 and its existing bulk-read implementation and tests so partial results and retries work alongside in-place writes and the declared anchors from PR #1497. Roll back by reverting the PR #1498 merge.
 
 ## AI Flaky tests
-
-- [x] The feature requires no AI provider.
+- [x] No AI provider tests in this scope.
 
 ## Orchestration Mode (AI-selected)
-
-- [x] Mono-branch, developed directly in the feature worktree.
+- [x] Single isolated branch for one Pages fix.
 
 ## UAT Management (in orchestration context)
-
-- [ ] Check a whole-page thread and an element pin in the reader.
-- [ ] Check the AI label and refusal of a stale or ambiguous target.
+- [x] Verify the reader actions and cross-tab refresh with synthetic browser fixtures.
 
 ## Plan / Todo (lot-based)
-
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Verify the worktree and identify the reader, write path and package gates.
-- [x] **Lot 1 — Creation and validation**
-  - [x] Resolve exact, unique element references from the published HTML.
-  - [x] Use the canonical audited write path and make retries safe.
-  - [x] Register the scoped, bilingual MCP tool.
-- [x] **Lot 2 — Documentation and tests**
-  - [x] Document limits, target matching and replay in packages/pages/docs/mcp.md.
-  - [x] Exercise refusals, replay and origin in comments-mcp-create.test.ts.
-  - [x] Exercise release changes and partial batch recovery in comments-mcp-create-retry.test.ts.
-  - [x] Check the positioned pin in comments-mcp-create.test.ts with the Pages browser fixture.
-- [ ] **Lot 3 — Final validation**
-  - [ ] Run Pages typecheck, lint and PostgreSQL/browser tests with dedicated test environments.
-  - [ ] Open the draft PR and verify its CI state.
-- [x] **Lot 4 — Declared reader anchors**
-  - [x] Add explicit declared targets and report verification status in the creation tool.
-  - [x] Exercise script-built targets and unmatched threads in the reader.
-  - [x] Document declared targets and their response status in English and French.
+  - [x] Create the worktree and check the branch with harness.
+  - [x] Identify unconditional reloads and the page-wide write mark.
+- [x] **Lot 1 — Apply confirmed writes locally**
+  - [x] Apply edit, delete, and lifecycle changes and keep reconciliation for incomplete results.
+  - [x] Scope the poll mark to writes from outside the reader.
+- [ ] **Lot 2 — Regression coverage and draft PR**
+  - [x] Verify add, reply, edit, delete, close, and external refresh in `comments-edit-delete.test.ts`.
+  - [x] Verify missing confirmation, lost responses, and concurrent listings in `reader-comments-late.test.ts` and `any-page-fallback.test.ts`.
+  - [x] Test per-reader write marks in `page-writes.test.ts`.
+  - [x] Run related reader and outbox tests with `make test-pages` and `make -f packages/pages/Makefile test-pages-db`.
+  - [x] Run `make typecheck-pages` and `make scope-check`.
+  - [x] Run the full frame and comment suites after correcting the draft retry fixture.
+  - [ ] Open a draft PR.

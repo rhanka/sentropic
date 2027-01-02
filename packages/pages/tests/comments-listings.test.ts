@@ -479,7 +479,7 @@ test('G1 threadReleaseId equals the releaseId returned by the artifacts publish 
       return refusal;
     };
     assert.deepEqual(await bodies(), expected, `${text}: read at the second try`);
-    assert.equal(sent.filter((request) => request.includes('/threads/by-resource')).length, 2);
+    assert.equal(sent.filter((request) => request.includes('/threads/bulk')).length, 2);
     refused = () => undefined;
     assert.deepEqual(await bodies(), expected, text);
   }

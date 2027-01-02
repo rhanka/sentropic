@@ -416,6 +416,8 @@ async function openCommentsProbe(t: TestContext, options: {
   // Fail only the first listings, or the first contexts, this many.
   failedListings?: number;
   failedContexts?: number;
+  // Apply the lifecycle write without returning a confirmation hash.
+  incompleteLifecycleReceipt?: boolean;
   // What one listing (1, 2...) answers in place of openThreads, and after how long.
   listing?: (n: number) => { threads: number; delayMs?: number; resume?: Promise<void>; fails?: boolean };
   // Answer the context with a different release, so no listing is issued.
@@ -503,7 +505,7 @@ async function openCommentsProbe(t: TestContext, options: {
     }
     if (pathname.endsWith('/lifecycle') && request.method() === 'POST') {
       closed = (request.postDataJSON() as { action?: string } | null)?.action !== 'restore';
-      return route.fulfill({ json: { hash: 'lh9' } });
+      return route.fulfill({ json: options.incompleteLifecycleReceipt ? {} : { hash: 'lh9' } });
     }
     if (pathname.endsWith('/labels')) return route.fulfill({ json: { camille: 'Camille' } });
     if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Camille', approved: true,
@@ -1320,10 +1322,10 @@ test('an older reading that ends last does not replace the newer one', { timeout
   assert.equal((await badge.textContent())?.trim(), '3', 'the first reading ended after the second');
 });
 
-test('a text being written stays when the comments are asked for again', { timeout: 90_000 }, async (t) => {
-  // The first listing answers; after a thread is closed, the next one and its automatic retry fail.
+test('a draft survives retrying the comments listing after an unconfirmed close', { timeout: 90_000 }, async (t) => {
+  // The first listing answers. Reconciliation and its automatic retry fail.
   const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open',
-    listing: (n) => ({ threads: 1, delayMs: 0, fails: n === 2 || n === 3 }) });
+    incompleteLifecycleReceipt: true, listing: (n) => ({ threads: 1, fails: n === 2 || n === 3 }) });
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   await page.getByRole('button', { name: /^Commentaires/ }).first().click();
   await page.locator('button.summary').first().click();
@@ -1335,6 +1337,7 @@ test('a text being written stays when the comments are asked for again', { timeo
   await text.fill('Being written');
   await page.getByRole('button', { name: 'Réessayer' }).click();
   await page.getByText(loadFailure).waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'Commentaires, 0 fil ouvert', exact: true }).waitFor();
   assert.equal(listings(), 4);
   assert.equal(await text.inputValue(), 'Being written');
 });
