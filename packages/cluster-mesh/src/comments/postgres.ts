@@ -23,6 +23,7 @@ import { prepareCommentsAuthority } from './authority-projection.js';
 import { executeCommentsRevision } from './revision-command.js';
 import { executeCommentsListByResource, executeCommentsListThreadComments, executeCommentsRead, executeCommentsTargets } from './read-command.js';
 import { CommentsTransportError } from './transport-contracts.js';
+import { executeCommentsBulkListing } from './bulk-listing.js';
 export { COMMENTS_CONTRACT_DIGEST } from './contract.js';
 export const COMMENTS_DESCRIPTOR: ModuleDescriptor = Object.freeze({
   contractVersion: 'contract-v1',
@@ -74,6 +75,11 @@ export const createCommentsPostgresRegistration = async (
           'comments.targets': {
             operation: 'read',
             execute: (input, context) => executeCommentsTargets(services, context, input),
+          },
+          'comments.bulkListing': {
+            operation: 'read',
+            batchReads: true,
+            execute: (input, context) => executeCommentsBulkListing(services, context, input),
           },
           'comments.listByResource': {
             operation: 'read',

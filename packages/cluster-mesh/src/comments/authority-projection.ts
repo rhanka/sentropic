@@ -15,21 +15,25 @@ const objectSelection = (kind: string, id: string): CanonicalReadSelection =>
     : kind === 'thread'
       ? { kind: 'thread-structure-revisions', threadId: id }
       : { kind: 'comment-revisions', commentId: id };
+export const readProjectedAuthorityTargets = async (
+  context: PgProjectionContext, chain: string, hash: string,
+): Promise<readonly ResourceRef[]> => {
+  const { schema, scope } = commentsControlAddress(context);
+  const result = await context.session.execute({
+    text: `SELECT targets FROM ${schema}.comments_authority WHERE scope_key=$1 AND chain_key=$2 AND hash=$3`,
+    values: [scope, chain, hash],
+  });
+  return result.rows[0] ? decodePgJson<readonly ResourceRef[]>(decodePgUtf8(result.rows[0].targets)) : [];
+};
 export const readCommentsAuthorityTargets = async (
   context: PgProjectionContext,
   selection: CanonicalReadSelection,
   hash?: string,
 ): Promise<readonly ResourceRef[]> => {
-  const { schema, scope } = commentsControlAddress(context);
   const chain = chainIdentity(selection).key;
   const metadata = await commentsPgValue<PgChain>(context, 'chain', chain);
   const selected = hash ?? metadata?.head;
-  if (!metadata || !selected) return [];
-  const result = await context.session.execute({
-    text: `SELECT targets FROM ${schema}.comments_authority WHERE scope_key=$1 AND chain_key=$2 AND hash=$3`,
-    values: [scope, chain, selected],
-  });
-  return result.rows[0] ? decodePgJson<readonly ResourceRef[]>(decodePgUtf8(result.rows[0].targets)) : [];
+  return metadata && selected ? readProjectedAuthorityTargets(context, chain, selected) : [];
 };
 const projectedTargets = async (
   context: PgProjectionContext,
