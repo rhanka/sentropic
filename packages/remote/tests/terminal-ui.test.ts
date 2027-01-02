@@ -96,12 +96,15 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.doesNotMatch(fixture.root.textContent!, /resend/i);
   callbacks.key('x');
   assert.equal(input().length, 1);
-  button(fixture.root, 'I checked on my workstation, resume').click();
+  const resume = button(fixture.root, 'Resume');
+  assert.equal(resume.previousElementSibling?.matches('p:not([hidden])'), true);
+  assert.match(resume.previousElementSibling?.textContent ?? '', /Check on your workstation/);
+  resume.click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 2 });
   callbacks.paste('\x1b[201~echo unsafe');
   assert.equal(input().length, 1);
   assert.match(fixture.root.textContent!, /Paste blocked/);
-  button(fixture.root, 'Stop session').click();
+  button(fixture.root, 'Stop').click();
   assert.deepEqual(stops, []);
   const stopPanel = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Stop session"]')!;
   button(stopPanel, 'Confirm').click();
@@ -509,7 +512,7 @@ test('should name every way the broker ends control, and give the control back t
     socket.emit({ ...address, t: 'term.ctl.state', state, epoch: 1 });
     // A cut has its own sentence, while it lasts.
     assert.ok(f.root.textContent!.includes(messages[state === 'lost-link' ? 'control.released' : `control.${state}`].en), state);
-    assert.equal(button(f.root, 'Take control again').disabled, false, state);
+    assert.equal(button(f.root, 'Resume').disabled, false, state);
   }
 });
 

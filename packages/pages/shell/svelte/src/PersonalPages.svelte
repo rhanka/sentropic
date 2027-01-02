@@ -259,7 +259,7 @@
   {/if}
   {#if publishedUrl}
     <Alert tone="success" title={$translate('Page publiée.', 'Page published.')}>
-      <Link href={publishedUrl}>{$translate('Ouvrir la page', 'Open page')}</Link>
+      <Link href={publishedUrl} aria-label={$translate('Ouvrir la page', 'Open page')}>{$translate('Ouvrir', 'Open')}</Link>
     </Alert>
   {/if}
   {#if listError}
@@ -319,11 +319,12 @@
       <PageUploadFile bind:files {busy} />
     </form>
     {#if account.artifacts && account.browserUpload}
+      <p>{$translate('Tu peux aussi envoyer des fichiers séparés.', 'You can also upload individual files.')}</p>
       <Button class="publish-separate" variant="secondary" onclick={() => {
         uploadError = '';
         publishing = false;
         creatingArtifact = true;
-      }} disabled={busy}>{$translate('Envoyer des fichiers séparés', 'Upload individual files')}</Button>
+      }} disabled={busy}>{$translate('Fichiers', 'Files')}</Button>
     {/if}
     {#if uploadError}<Alert tone="error" title={uploadError} />{/if}
     {#snippet footer()}

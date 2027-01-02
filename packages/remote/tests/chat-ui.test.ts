@@ -307,7 +307,7 @@ test('a read-only request cannot change the pane, acquire control or release a f
   f.root.ownerDocument.documentElement.lang = 'fr';
   f.app.localize();
   await f.paint();
-  button(f.root, "J’ai vérifié sur mon poste, reprendre").click();
+  button(f.root, "Reprendre").click();
   await f.paint();
   assert.deepEqual([f.input.readOnly, f.input.value, f.posts.length], [false, 'pending', 1]);
 });
@@ -355,7 +355,7 @@ test('a lost response freezes the draft without reissuing the action', async t =
   button(f.root, 'Send message').click();
   assert.equal(f.posts.length, 1);
   assert.deepEqual([f.input.readOnly, f.root.textContent!.includes('You have control')], [true, false]);
-  button(f.root, 'I checked on my workstation, resume').click();
+  button(f.root, 'Resume').click();
   await Promise.resolve();
   assert.deepEqual([f.input.readOnly, f.input.value, button(f.root, 'Send message').disabled], [false, 'pending', false]);
   assert.doesNotMatch(f.root.textContent!, /Delivery unknown/);
@@ -368,7 +368,7 @@ test('checking the workstation leaves neutral history until this attempt has a r
   f.edit('check this send');
   button(f.root, 'Send message').click();
   await f.paint();
-  button(f.root, 'I checked on my workstation, resume').click();
+  button(f.root, 'Resume').click();
   await f.paint();
   const label = () => f.root.querySelector('.delivery-label')?.textContent?.trim();
   assert.equal(label(), 'Unconfirmed');

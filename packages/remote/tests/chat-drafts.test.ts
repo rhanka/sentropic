@@ -353,7 +353,7 @@ test('a session that ends leaves its text to copy, and another account finds not
   await Promise.resolve();
   assert.deepEqual(fields().map(({ value, disabled, readOnly }) => [value, disabled, readOnly]), [['almost done', false, true]]);
   const copied = clipboard({ window });
-  button(root, 'Take my text back').click();
+  button(root, 'Restore').click();
   await flow();
   assert.deepEqual([copied, root.querySelector('.note')!.textContent], [['almost done'], 'Copied']);
   app.switchTenant();

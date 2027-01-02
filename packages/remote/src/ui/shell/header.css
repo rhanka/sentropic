@@ -53,6 +53,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
   gap: var(--st-spacing-4);
 }
 .remote-confirmation > :is(h2, p) { flex-basis: 100%; line-height: 1.5; }
+.remote-resume-check { flex-basis: 100%; margin: 0; }
 .remote-latch-banner {
   display: grid;
   justify-items: start;
@@ -88,6 +89,10 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 .remote-phone :is(.remote-phone-copy, #phone-code-format):empty { display: none; }
 aside .remote-phone { max-block-size: 55dvh; overflow-y: auto; }
 .remote-phone-row > div { display: contents; }
+#remote-root [slot=empty] .remote-phone { text-align: center; }
+#remote-root [slot=empty] .remote-phone > p[aria-live] { justify-self: center; white-space: normal; }
+#remote-root [slot=empty] .remote-phone > .st-filterBar:not(.remote-phone-row) { justify-content: center; }
+#remote-root [slot=empty] .remote-phone :is(.st-field, pre, .remote-phone-row) { text-align: start; }
 .remote-withdrawal { display: contents; }
 .remote-withdrawal > .st-button { margin-inline-start: auto; }
 .remote-withdrawal > .remote-confirmation { flex: 1 0 100%; }

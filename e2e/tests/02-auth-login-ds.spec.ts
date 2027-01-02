@@ -25,7 +25,7 @@ test.describe('Public · Design-system login screen', () => {
       '/auth/register',
     );
 
-    await page.getByRole('button', { name: 'Se connecter avec WebAuthn' }).click();
+    await page.getByRole('button', { name: 'Connexion', exact: true }).click();
 
     await expect(screen.getByRole('alert')).not.toBeEmpty();
     expect(optionsCalls).toBe(1);

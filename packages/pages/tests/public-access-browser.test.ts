@@ -83,7 +83,7 @@ test('the owner can open and close a page from sharing and the list, and the nam
   await namedReader.goto(site + pagePath(id));
   const actions = namedReader.getByRole('button', { name: 'Page actions', exact: true });
   await actions.click();
-  await namedReader.getByRole('menuitem', { name: 'Copy link' }).waitFor();
+  await namedReader.getByRole('menuitem', { name: 'Copy' }).waitFor();
   assert.equal(await namedReader.getByRole('button', { name: 'Share', exact: true }).count(), 0);
   assert.equal(await namedReader.getByRole('combobox', { name: 'General access' }).count(), 0);
   assert.equal(await namedReader.getByRole('menuitem', { name: /^Make (public|private)$/ }).count(), 0);

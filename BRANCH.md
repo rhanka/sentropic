@@ -1,44 +1,37 @@
-# Feature: Speed up comment coverage reads
+# Feature: Centre Remote’s empty state and shorten action labels
 
 ## Objective
-- Reduce redundant PostgreSQL map lookups on the Pages bulk comment read.
+- [x] Align the Remote empty-state title, message and action at desktop and phone widths.
+- [x] Shorten the specified French and English actions in editable Remote, Pages and Auth surfaces.
 
 ## Scope / Guardrails
-- [x] Use the isolated `tmp/comments-coverage` worktree.
-- [x] Reserve local `ENV=test-comments-coverage` for source tests and static checks.
-- [x] Run PostgreSQL measurements in the existing disposable CI comments lane.
-- [x] Preserve the current-root visibility check, chain depth and cycle rules.
-- [x] Use make only for validation and commit commands. Pass `ENV` last.
+- [x] Isolated worktree `tmp/short-buttons` based on `origin/main`.
+- [x] Containerized tests in `test-short-buttons` and `e2e-short-buttons`.
+- [x] Draft pull request only.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/cluster-mesh/src/comments/listing-page.ts`
-  - `packages/cluster-mesh/src/comments/authority-projection.ts`
-  - `packages/cluster-mesh/src/comments/listing-heads.ts`
-  - `packages/cluster-mesh/src/comments/listing-state.ts`
-  - `packages/cluster-mesh/src/comments/postgres-queries.ts`
-  - `packages/cluster-mesh/src/comments/thread-order.ts`
-  - `packages/cluster-mesh/src/comments/bulk-listing.ts`
-  - `packages/cluster-mesh/src/comments/command-services.ts`
-  - `packages/cluster-mesh/src/comments/postgres.ts`
-  - `packages/cluster-mesh/src/storage/postgres/installed*.ts`
-  - `packages/cluster-mesh/src/storage/postgres/read-batch.ts`
-  - `packages/pages/server/comments/comments.ts`
-  - `packages/pages/package*.json`
-  - `packages/cluster-mesh/tests/comments-coverage-*.spec.ts`
-  - `packages/cluster-mesh/tests/storage/comments-coverage-probe.ts`
-  - `packages/cluster-mesh/package.json`
-  - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/assets/remote-capture/gemini/gemini-extension.json`
-  - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
-  - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
-  - `packages/remote/package.json`
+  - `packages/remote/src/ui/**`
+  - `packages/remote/tests/**`
+  - `packages/site-header/src/**`
+  - `packages/pages/shell/svelte/src/**`
+  - `packages/pages/tests/**`
+  - `packages/auth-ui/src/**`
+  - `packages/auth-ui/tests/**`
+  - `packages/auth-ui/package.json`
+  - `apps/auth-idp/web/src/**`
+  - `apps/auth-idp/web/package-lock.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
+  - `apps/auth-idp/screen-smoke.ts`
+  - `apps/auth-idp/smoke/auth-words-screens.ts`
+  - `e2e/tests/**`
   - `package-lock.json`
-  - `api/package-lock.json`
-  - `ui/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
+  - `packages/pages/shell/svelte/src/selection/**`
+  - `**/core/src/review/anchor.ts`
+  - `**/reader-comments.ts`
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
@@ -47,43 +40,36 @@
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
 - **Exception process**:
-  - [x] Record any exception in the feedback loop with its reason, impact and rollback.
+  - [x] BR01-EX1 — Align the selected Cluster Mesh fixture with the unpublished Auth UI patch for CI. Impact: fixture pins only. Rollback: revert the fixture changes with the Auth UI patch bump.
 
 ## Feedback Loop
-- [x] PostgreSQL and browser tests are CI-only for this branch due to local disk pressure.
-- [x] Defer aggregate bulk response budgeting to a separate capacity change. Per-query budgets remain in effect.
+- [x] Pages selection labels are deferred to the owning branch.
 
 ## AI Flaky tests
-- [x] No AI test exceptions requested.
+- [x] No AI-dependent tests in the focused suites.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** (one integrated scope and CI run).
+- [x] Single branch for a coordinated UI correction.
 
 ## UAT Management (in orchestration context)
-- [x] The read response and UI behavior are covered through the existing qualification suites.
+- [x] Verify the built Remote page in Chromium at 1280 px and 390 px.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm branch, worktree and scope boundaries.
-  - [x] Trace the resource, thread and lifecycle reads that form a bulk page.
-- [x] **Lot 1 — Coverage query and PostgreSQL proof**
-  - [x] Read shared coverage nodes once per lookup.
-  - [x] Cover cycles, depth, malformed parents, barriers and disposed nodes.
-  - [x] Add a CI comparison of both SQL versions on 120 threads with replies and edits in the CI comments lane.
-- [x] **Lot 2 — Final validation**
-  - [x] Run Cluster Mesh typecheck, lint and scoped source tests.
-  - [x] Bump Cluster Mesh and synchronize its version references and lock metadata.
-  - [x] Open a draft PR and read the PostgreSQL measurements in CI.
-- [ ] **Lot 3 — Bulk page reads**
-  - [x] Batch child reads at one root and compare authority, availability, ordering, and continuation with the previous page.
-  - [x] Record SQL by caller and statement, map lookups and timings in the CI coverage page test.
-  - [x] Prepare the Pages integration and qualify it against the candidate archive.
-  - [x] Check non-string coverage parents against the pre-change SQL in both read paths.
-  - [x] Order batched SQL rows by the keys used by each paginated or positional reader.
-  - [x] Verify each ordered UNION arm supplies its key to the window function.
-  - [x] Finish authority checks and settle queued batch statements before returning a bulk page.
-  - [x] Withhold child data on final authority denial and abort ambient completion on later revocation.
-  - [x] Explicitly narrow rejected authority checks for the CI TypeScript version.
-  - [x] Keep the measured 24-thread page within 32 SQL statements in CI.
-  - [x] Compare distinct listing seeds with the legacy SQL and use measured reads for benchmark timings.
-  - [ ] Regenerate the Pages standalone lock after the registry release.
+  - [x] Verify the worktree and identify the label owners.
+- [x] **Lot 1 — Remote**
+  - [x] Centre the empty state and shorten the phone and session actions.
+  - [x] Check `phone-share.browser.ts`, `phone.browser.ts`, and the terminal and chat control suites.
+- [x] **Lot 2 — Pages**
+  - [x] Shorten publication, sharing, outbox and read-access actions.
+  - [x] Check the affected publication, reader and sharing browser suites.
+- [x] **Lot 3 — Auth**
+  - [x] Update the Auth presets and IdP actions.
+  - [x] Update the matching Auth browser selectors.
+  - [x] Run `make test-auth-ui` and check the Auth browser assertions.
+- [x] **Follow-up — Remaining action labels**
+  - [x] Keep the complete accessible names and the stop and recovery instructions.
+  - [x] Shorten Pages actions and group comment export formats on desktop and mobile.
+  - [x] Shorten the remaining Auth actions in both presets.
+- [x] **Lot 4 — Final validation**
+  - [x] Verify scope and open a draft pull request.

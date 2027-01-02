@@ -80,7 +80,7 @@ test('initial-anchor-after-consent', { timeout: 60_000 }, async (t) => {
   });
   await asked;
   assert.equal(await frame(page).count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Autoriser la lecture' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Autoriser', exact: true }).count(), 0);
   // The fragment is read when the frame mounts, after consent — not at init.
   await page.evaluate(() => { location.hash = '#x'; });
   grant();

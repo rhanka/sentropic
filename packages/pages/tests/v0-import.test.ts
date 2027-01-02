@@ -596,10 +596,10 @@ test('switches imported links, grants, versions, creation and MCP together, and 
       await entry.getByRole('button', { name: 'Versions' }).click();
       const uploader = dialog.getByLabel('HTML or ZIP file');
       await uploader.setInputFiles({ name, mimeType, buffer });
-      assert.equal(await dialog.getByRole('button', { name: 'Prepare a new version' }).count(), 0);
+      assert.equal(await dialog.getByRole('button', { name: 'Replace', exact: true }).count(), 0);
       const publication = page.waitForResponse((response) => response.request().method() === 'POST' &&
         new URL(response.url()).pathname === '/upload/publish');
-      await dialog.getByRole('button', { name: 'Publish version' }).click();
+      await dialog.getByRole('button', { name: 'Publish', exact: true }).click();
       const response = await publication;
       assert.equal(response.status(), 201, await response.text());
       assert.equal(new URL(response.url()).searchParams.get('expectedCurrentReleaseId'), head);

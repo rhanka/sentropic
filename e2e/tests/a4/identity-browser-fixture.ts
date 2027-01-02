@@ -16,7 +16,7 @@ export async function registerA4BrowserUser(browser: Browser, email: string) {
     } });
     await page.goto('/auth/register?returnUrl=/settings');
     await page.getByLabel('Email', { exact: true }).fill(email);
-    await page.getByRole('button', { name: 'Get verification code', exact: true }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
     let code: string | null = null;
     await expect.poll(async () => {
       const mail = await getLatestEmailForRecipient(email);
@@ -24,9 +24,9 @@ export async function registerA4BrowserUser(browser: Browser, email: string) {
       return Boolean(code);
     }).toBe(true);
     await page.getByLabel('Verification code', { exact: true }).fill(code!);
-    await page.getByRole('button', { name: 'Verify code', exact: true }).click();
+    await page.getByRole('button', { name: 'Verify', exact: true }).click();
     const verified = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/auth/register/verify'));
-    await page.getByRole('button', { name: 'Register my WebAuthn device', exact: true }).click();
+    await page.getByRole('button', { name: 'Register', exact: true }).click();
     const response = await verified;
     expect(response.status()).toBe(200);
     const result = await response.json() as { user: { id: string }; sessionToken: string };

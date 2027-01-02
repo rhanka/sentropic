@@ -271,7 +271,7 @@ test('destination-consent-enforced', { timeout: 90_000 }, async (t) => {
   await page.waitForURL(destination(B, '#target'));
   await bundle(page, 'Bundle B').waitFor();
   assert.deepEqual(trail.filter((entry) => entry.endsWith(B)), [`gate ${B}`, `grant ${B}`, `frame ${B}`]);
-  assert.equal(await page.getByRole('button', { name: 'Autoriser la lecture' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Autoriser', exact: true }).count(), 0);
 });
 
 test('pending-request-cannot-replace-target', { timeout: 90_000 }, async (t) => {

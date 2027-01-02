@@ -250,7 +250,7 @@ test('an open legacy reader records new consent and activates the republished re
   });
   await page.clock.install();
   await page.goto(url);
-  const consent = page.getByRole('button', { name: 'Allow reader' });
+  const consent = page.getByRole('button', { name: 'Allow', exact: true });
   const reader = page.frameLocator('iframe.published-page');
   await reader.getByRole('heading', { name: 'First edition' }).waitFor();
   assert.equal(grants.length, 1);

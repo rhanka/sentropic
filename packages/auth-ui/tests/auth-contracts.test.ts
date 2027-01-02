@@ -51,8 +51,12 @@ describe('auth UI contracts', () => {
 
   it('exposes a French label preset that consumers can pass into components', () => {
     const labels = createFrenchAuthUiLabels();
-    expect(labels.loginButton).toBe('Se connecter avec WebAuthn');
+    expect(labels.loginButton).toBe('Connexion');
     expect(labels.devicePairTitle).toBe('Appairer un appareil');
+    expect(labels.devicePairConfirmShort).toBe('Appairer');
+    expect(labels.devicePairConfirm).toBe("Appairer l'appareil");
+    expect(createDefaultAuthUiLabels({ registerChangeEmail: 'Use another address' }).registerChangeEmailShort)
+      .toBe('Use another address');
     expect(JSON.stringify(labels)).not.toContain('Sentropic');
   });
 
@@ -66,7 +70,7 @@ describe('auth UI contracts', () => {
       registerTitle: 'Create Example account',
     });
 
-    expect(labels.loginButton).toBe('Sign in with passkey');
+    expect(labels.loginButton).toBe('Sign in');
     expect(labels.loginTitle).toBe('Sign in to Example');
     expect(labels.registerTitle).toBe('Create Example account');
     expect(JSON.stringify(createDefaultAuthUiLabels())).not.toContain('Sentropic');

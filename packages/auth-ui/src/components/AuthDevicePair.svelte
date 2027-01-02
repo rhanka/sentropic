@@ -83,7 +83,7 @@
     <Alert tone="success" title={resolvedLabels.devicePairSuccess} />
     <div class="auth-ui-actions">
       <slot name="back-to-devices">
-        <Typography variant="body-sm" tone="muted">{resolvedLabels.devicePairBack}</Typography>
+        <Typography variant="body-sm" tone="muted">{resolvedLabels.devicePairBackShort ?? resolvedLabels.devicePairBack}</Typography>
       </slot>
     </div>
   {:else}
@@ -110,11 +110,12 @@
         />
 
         <div class="auth-ui-form-actions">
-          <Button variant="primary" type="submit" disabled={submitting}>
-            {submitting ? resolvedLabels.devicePairConfirming : resolvedLabels.devicePairConfirm}
+          <Button variant="primary" type="submit" disabled={submitting}
+            aria-label={submitting ? resolvedLabels.devicePairConfirming : resolvedLabels.devicePairConfirm}>
+            {submitting ? resolvedLabels.devicePairConfirming : (resolvedLabels.devicePairConfirmShort ?? resolvedLabels.devicePairConfirm)}
           </Button>
           <slot name="cancel">
-            <Typography variant="body-sm" tone="muted">{resolvedLabels.devicePairBack}</Typography>
+            <Typography variant="body-sm" tone="muted">{resolvedLabels.devicePairBackShort ?? resolvedLabels.devicePairBack}</Typography>
           </slot>
         </div>
       </form>

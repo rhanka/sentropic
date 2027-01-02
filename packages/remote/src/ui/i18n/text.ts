@@ -71,3 +71,21 @@ export function localizeTexts(root: Element): void {
     }
   }
 }
+
+const shortLabels: Partial<Record<MessageKey, MessageKey>> = {
+  'phone.browser.action': 'phone.browser.short',
+  'phone.uncertainKey.action': 'phone.uncertainKey.short',
+  'stop.remote': 'stop.short',
+  'recover.reactivate': 'recover.reactivate.short',
+  'recover.unquarantine': 'recover.unquarantine.short',
+  'control.take': 'control.take.short',
+  'control.release': 'control.release.short',
+  'empty.dismissText': 'empty.dismissText.short',
+  'terminal.close': 'terminal.close.short',
+};
+
+export function setActionText(button: HTMLButtonElement, label: MessageKey): HTMLButtonElement {
+  setText(button, shortLabels[label] ?? label);
+  setLabel(button, label);
+  return button;
+}

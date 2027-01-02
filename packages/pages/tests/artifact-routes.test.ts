@@ -264,7 +264,9 @@ test('an admin can reduce and revoke access from the page list without opening t
   await page.getByRole('tab', { name: 'All pages' }).click();
   await page.getByRole('button', { name: 'Manage access, ' + title }).click();
   const dialog = page.getByRole('dialog', { name: /Manage access to/ });
-  await dialog.getByRole('button', { name: 'Change to viewer' }).click();
+  const viewer = dialog.getByRole('button', { name: 'Change to viewer', exact: true });
+  assert.equal((await viewer.innerText()).trim(), 'Viewer');
+  await viewer.click();
   await dialog.getByText('Viewer', { exact: true }).waitFor();
   assert.equal(await dialog.getByRole('button', { name: 'Share', exact: true }).count(), 0);
   assert.equal(await dialog.getByRole('combobox').count(), 0);
@@ -346,7 +348,7 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
   await page.goto(site);
   await page.getByRole('button', { name: 'Publish', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Publish a page' });
-  await dialog.getByRole('button', { name: 'Upload individual files' }).click();
+  await dialog.getByRole('button', { name: 'Files', exact: true }).click();
   await dialog.getByRole('textbox', { name: 'Title' }).fill(title);
   await dialog.getByRole('button', { name: 'Prepare upload' }).click();
   const link = dialog.getByRole('link', { name: 'Open upload page' });
@@ -418,7 +420,7 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
 
   const [listed] = await Promise.all([
     page.waitForResponse((response) => new URL(response.url()).pathname === '/api/artifacts_list_assets'),
-    dialog.getByRole('button', { name: 'Review files' }).click(),
+    dialog.getByRole('button', { name: 'Review', exact: true }).click(),
   ]);
   assert.equal(listed.status(), 200, await listed.text());
   for (const { name } of files) await dialog.getByText(name, { exact: true }).waitFor();

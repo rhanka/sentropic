@@ -144,7 +144,9 @@
     <div class="auth-ui-empty">
       <Typography variant="body" tone="muted" align="center">{resolvedLabels.devicesEmpty}</Typography>
       <slot name="register-device">
-        <Button variant="primary" type="button">{resolvedLabels.devicesRegister}</Button>
+        <Button variant="primary" type="button" aria-label={resolvedLabels.devicesRegister}>
+          {resolvedLabels.devicesRegisterShort ?? resolvedLabels.devicesRegister}
+        </Button>
       </slot>
     </div>
   {:else}
@@ -200,7 +202,7 @@
     </ul>
     <div class="auth-ui-actions">
       <slot name="add-device">
-        <Typography variant="body-sm" tone="muted">{resolvedLabels.devicesAddNew}</Typography>
+        <Typography variant="body-sm" tone="muted">{resolvedLabels.devicesAddNewShort ?? resolvedLabels.devicesAddNew}</Typography>
       </slot>
     </div>
   {/if}

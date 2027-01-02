@@ -142,7 +142,7 @@
 </script>
 
 {#snippet reclaim()}
-  {#if controls?.back}<button type="button" onclick={takeBack}>{messages['chat.takeBack'][props.locale]}</button>{/if}
+  {#if controls?.back}<button type="button" aria-label={messages['chat.takeBackLabel'][props.locale]} onclick={takeBack}>{messages['chat.takeBack'][props.locale]}</button>{/if}
 {/snippet}
 {#snippet recovery(id: number)}
   {#if id === recoveryId && (doubt || unsure || controls?.back)}{@render recoveryButtons()}{/if}
@@ -160,9 +160,12 @@
       {@render reclaim()}
       <button type="button" bind:this={clearTrigger} onclick={() => clearReview = { id: recoveryId }}>{messages['chat.clear'][props.locale]}</button>
     {:else}
-      {#if unsure}<button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
-        {messages['control.checked'][props.locale]}
-      </button>{/if}
+      {#if unsure}
+        <p>{messages['control.unsure'][props.locale]}</p>
+        <button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
+          {messages['control.checked'][props.locale]}
+        </button>
+      {/if}
       {@render reclaim()}
     {/if}
   </div>
@@ -262,6 +265,7 @@
   .older { align-self: center; }
   .doubt { display: flex; flex-wrap: wrap; }
   .doubt h2 { flex-basis: 100%; font: 600 var(--remote-chat-button) var(--st-font-sans); }
+  .doubt p { flex-basis: 100%; margin: 0; }
   .doubt button { flex: 1 0 auto; }
   .doubt .danger { color: var(--st-semantic-text-inverse); background: var(--st-semantic-action-danger); }
   .note:empty { position: absolute; }

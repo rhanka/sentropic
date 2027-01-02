@@ -142,7 +142,7 @@ describe('AuthLogin design-system login screen', () => {
 
     expect(screen).not.toBeNull();
     expect(screen.locale).toBe('fr');
-    expect(screen.labels).toMatchObject({ title: 'Connexion', passkey: 'Se connecter avec WebAuthn' });
+    expect(screen.labels).toMatchObject({ title: 'Connexion', passkey: 'Connexion' });
     expect(screen.providers).toEqual([{ id: 'google', label: 'Google' }]);
     expect(screen.registerHref).toBe('/auth/register?continue=sealed');
     expect(screen.disabled).toBe(false);

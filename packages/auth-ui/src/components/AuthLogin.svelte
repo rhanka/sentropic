@@ -239,6 +239,17 @@
 
   $effect(() => {
     const screen = loginScreen;
+    const link = screen?.shadowRoot?.querySelector('.st-login__panel > a:last-of-type');
+    if (!link || !resolvedLabels.loginNoAccountPrompt) return;
+    // The login element owns the link and its navigation. Add the prompt beside it.
+    const prompt = link.ownerDocument.createElement('span');
+    prompt.textContent = resolvedLabels.loginNoAccountPrompt;
+    link.before(prompt);
+    return () => prompt.remove();
+  });
+
+  $effect(() => {
+    const screen = loginScreen;
     if (!screen) return;
     screen.addEventListener('st-passkey', handleLogin);
     screen.addEventListener('st-lost-device', handleLostDevice);

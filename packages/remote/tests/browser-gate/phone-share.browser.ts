@@ -144,6 +144,40 @@ async function doubleTap(button: Locator) {
   await button.tap({ timeout: 5_000 });
 }
 
+for (const width of [1280, 390]) {
+  test(`should centre the automatic-start empty state at ${width} px`, async t => {
+    const { page, live } = await liveBrowser(t, {}, 'fr-CA', 'light', {
+      ...(width === 390 ? PHONE : {}), viewport: { width, height: 844 },
+    }, { REMOTE_PINNED_NODE_ID: '0123456789abcdef0123456789abcdef' });
+    await workstation(t, live, [], 'state.active', { workspaceId: 'ws-live' },
+      undefined, undefined, 0, undefined, async () => ({ code: 'automatic' }));
+    const empty = page.locator('[slot=empty]');
+    const caption = empty.getByText(messages['phone.automatic'].fr, { exact: true });
+    await caption.waitFor();
+    assert.equal(await empty.getByRole('heading', { name: messages['empty.waiting'].fr, exact: true }).isVisible(), true);
+    const centres = await empty.evaluate(section => {
+      const centre = ({ left, right }: DOMRect) => (left + right) / 2;
+      const textCentre = (selector: string) => {
+        const range = document.createRange();
+        range.selectNodeContents(section.querySelector(selector)!);
+        return centre(range.getBoundingClientRect());
+      };
+      return {
+        panel: centre(section.getBoundingClientRect()),
+        title: textCentre('h2'),
+        text: textCentre('.remote-phone > p'),
+        button: centre(section.querySelector('.remote-phone button')!.getBoundingClientRect()),
+      };
+    });
+    t.diagnostic(`${width} px: ${JSON.stringify(centres)}`);
+    for (const part of ['title', 'text', 'button'] as const) {
+      assert.ok(Math.abs(centres[part] - centres.panel) <= 1, `${part} is centred in the empty panel`);
+    }
+    await empty.getByRole('button', { name: 'Afficher', exact: true }).click();
+    await empty.getByText('h2a remote autostart', { exact: false }).waitFor();
+  });
+}
+
 for (const lang of ['fr', 'en'] as const) {
   test(`should authorize a phone, share every session, undo, share one and stop it, ${lang}`, async t => {
     const site = await phone(t, lang);
@@ -229,7 +263,7 @@ for (const lang of ['fr', 'en'] as const) {
     site.shares();
     await page.getByRole('button', { name: /^Work in n/ }).tap({ timeout: 5_000 });
     const main = page.locator('#main-panel');
-    const stop = main.getByRole('button', { name: say('phone.shared.action'), exact: true });
+    const stop = main.getByRole('button', { name: say('phone.shared.stopLabel'), exact: true });
     const cancel = main.getByRole('button', { name: say('confirmation.cancel'), exact: true });
     await doubleTap(stop);
     assert.equal(await cancel.evaluate(node => node === document.activeElement), true);

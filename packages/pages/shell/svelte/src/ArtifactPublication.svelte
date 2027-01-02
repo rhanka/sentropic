@@ -130,9 +130,12 @@
   closeLabel={$translate('Fermer', 'Close')} dismissible={!busy} onclose={() => { if (!busy) onclose(); }}>
   {#if error}<Alert tone="error" title={error} />{/if}
   {#if upload}
+    <p>{$translate('Ouvre la page d’envoi, puis vérifie les fichiers envoyés avant de publier.', 'Open the upload page, then review the uploaded files before publishing.')}</p>
     <div class="page-actions">
-      <Link href={upload.url} target="_blank" rel="noopener">{$translate('Ouvrir la page d’envoi', 'Open upload page')}</Link>
-      <Button variant="secondary" onclick={review} disabled={busy}>{$translate('Vérifier les fichiers', 'Review files')}</Button>
+      <Link href={upload.url} target="_blank" rel="noopener" aria-label={$translate('Ouvrir la page d’envoi', 'Open upload page')}>
+        {$translate('Ouvrir', 'Open')}
+      </Link>
+      <Button variant="secondary" onclick={review} disabled={busy}>{$translate('Vérifier', 'Review')}</Button>
     </div>
     {#if assets}
       <ul>{#each assets as asset (asset.uploadId)}<li>{asset.path}</li>{/each}</ul>
@@ -158,16 +161,20 @@
         {/each}
       </ul>
       {#if history.nextCursor}
-        <Button variant="secondary" onclick={more} disabled={busy}>{$translate('Plus de versions', 'More versions')}</Button>
+        <Button variant="secondary" onclick={more} disabled={busy}>{$translate('Plus', 'More')}</Button>
       {/if}
     {/if}
     {#if !readOnly && browserUpload}
       <form class="field-stack" onsubmit={prepare}>
         {#if !pageId}
+          <p>{$translate('Prépare la page d’envoi des fichiers.', 'Prepare the file upload page.')}</p>
           <Input label={$translate('Titre', 'Title')} bind:value={title} required maxlength={160} disabled={busy} />
+        {:else}
+          <p>{$translate('Prépare une version pour remplacer la version actuelle.', 'Prepare a version to replace the current one.')}</p>
         {/if}
-        <Button type="submit" disabled={busy || (pageId ? !history : !title.trim())}>
-          {pageId ? $translate('Préparer une nouvelle version', 'Prepare a new version') : $translate('Préparer l’envoi', 'Prepare upload')}
+        <Button type="submit" aria-label={pageId ? undefined : $translate('Préparer l’envoi', 'Prepare upload')}
+          disabled={busy || (pageId ? !history : !title.trim())}>
+          {pageId ? $translate('Remplacer', 'Replace') : $translate('Préparer', 'Prepare')}
         </Button>
       </form>
     {:else if !readOnly && pageId && history?.currentReleaseId}

@@ -5,7 +5,7 @@ import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { defineElements } from '../ds/elements.ts';
 import { sign } from '../ds/icons.ts';
-import { localeOf, localizeTexts, setText, t } from '../i18n/text.ts';
+import { localeOf, localizeTexts, setActionText, setLabel, setText, t } from '../i18n/text.ts';
 import { action, confirmation } from '../session-controls/view.ts';
 import type { RecoveryChallenge } from '../step-up/port.ts';
 import { readRecoveryChallenge } from '../step-up/port.ts';
@@ -122,12 +122,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       item.remove();
       syncPane();
     };
-    action(item, 'chat.takeBack', async () => {
+    const restore = action(item, 'chat.takeBack', async () => {
       if (digest && !store?.isActive()) return;
       try { await doc.defaultView!.navigator.clipboard.writeText(text); dismiss(); }
       catch { setText(from, 'empty.textKept', { name }); }
     });
-    action(item, 'empty.dismissText', dismiss);
+    setLabel(restore, 'chat.takeBackLabel');
+    setActionText(action(item, null, dismiss), 'empty.dismissText');
     if (digest) returnedTexts.set(digest, item);
     notice.append(item);
   }
@@ -196,6 +197,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const stopSharing = action(withdrawal, 'phone.shared.action', () => {
     if (phone.ready) confirmStop.show('phone.confirmStop');
   });
+  setLabel(stopSharing, 'phone.shared.stopLabel');
   /** Its open session closes with its share. The answer is read above the list. */
   const confirmStop = confirmation(withdrawal, 'phone.shared', () => {
     if (!phone.ready || !activeRow?.row.shareRevision) return;
@@ -292,7 +294,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     else if (moved) place.append(phone.panel);
     // On a phone, the panel in the empty page has the screen for itself. A pane closed by hand there comes back with the first share.
     const alone = phone.visible && place === empty.panel && !isWide();
-    empty.host(alone);
+    empty.host(alone && !phone.showsAutomaticStart);
     if (alone) phoneClosed = false;
     const bare = alone && !notice.querySelector('.remote-text');
     if (!phone.ready || activeRow?.nodeId !== target?.node || !activeRow?.row.shareRevision) { confirmStop.hide(); withdrawal.remove(); }

@@ -130,7 +130,7 @@ test('installed app closed after tap restores may-have-arrived and returns text 
   const afterReshare = await context.newPage();
   await afterReshare.goto(origin + '/');
   await afterReshare.getByText(fr('empty.textOf').replace('{name}', name), { exact: true }).waitFor();
-  await afterReshare.getByRole('button', { name: fr('chat.takeBack'), exact: true }).waitFor();
+  await afterReshare.getByRole('button', { name: fr('chat.takeBackLabel'), exact: true }).waitFor();
   await openRow(afterReshare).click();
   await afterReshare.getByText('All three checks passed.').waitFor();
   assert.equal(await afterReshare.locator('#conversation textarea').inputValue(), '');

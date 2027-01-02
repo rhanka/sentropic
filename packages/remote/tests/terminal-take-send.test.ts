@@ -43,7 +43,7 @@ function watched(t: TestContext) {
     says: (key: MessageKey) => f.root.textContent!.includes(messages[key].en),
     /** What the page says right above the field and the keys, and what it has to say there of the button to press. */
     beside: () => field.closest('.st-chatComposer')!.previousElementSibling!.textContent,
-    advice: (key?: MessageKey) => key ? text(f.root.ownerDocument, key, { button: messages[view.snapshot().take].en }) : '',
+    advice: (key?: MessageKey) => key ? text(f.root.ownerDocument, key, { button: messages[view.snapshot().take === 'control.take' ? 'control.take.short' : view.snapshot().take].en }) : '',
   };
 }
 const siteSession: ConnStateHint = {

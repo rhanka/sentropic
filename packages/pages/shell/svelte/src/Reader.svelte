@@ -1256,7 +1256,8 @@
       </section>
     {:else if consentFailed && !saving}
       <section class="reader-consent">
-        <Button onclick={consent}>{artifactId ? $translate('Autoriser la lecture', 'Allow reader') : 'Allow reader'}</Button>
+        <p>{artifactId ? $translate('Autorise la lecture pour ouvrir cette version.', 'Allow read access to open this version.') : 'Allow read access to open this version.'}</p>
+        <Button onclick={consent}>{artifactId ? $translate('Autoriser', 'Allow') : 'Allow'}</Button>
       </section>
     {/if}
   {:else if gate}

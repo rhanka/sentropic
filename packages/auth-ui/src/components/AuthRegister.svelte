@@ -313,9 +313,12 @@
         <Alert tone="error" title={error} />
       {/if}
       <div class="auth-ui-actions">
-        <slot name="login-link">
-          <Typography variant="body-sm" tone="muted">{resolvedLabels.registerAlreadyHaveAccount}</Typography>
-        </slot>
+        <Typography variant="body-sm" tone="muted">
+          {resolvedLabels.registerAlreadyHaveAccountPrompt}
+          <slot name="login-link">
+            <a class="st-link st-link--standalone" href="/auth/login">{resolvedLabels.registerAlreadyHaveAccount}</a>
+          </slot>
+        </Typography>
       </div>
       <AuthFederationButtons providers={federationProviders} {labels} />
     </form>
@@ -357,8 +360,8 @@
       <Button variant="primary" type="submit" disabled={loading || codeString.length !== CODE_LENGTH}>
         {loading ? resolvedLabels.registerVerifyingCode : resolvedLabels.registerVerifyCode}
       </Button>
-      <Button variant="secondary" type="button" onclick={backToEmail}>
-        {resolvedLabels.registerChangeEmail}
+      <Button variant="secondary" type="button" onclick={backToEmail} aria-label={resolvedLabels.registerChangeEmail}>
+        {resolvedLabels.registerChangeEmailShort ?? resolvedLabels.registerChangeEmail}
       </Button>
     </form>
   {:else if step === 'webauthn'}

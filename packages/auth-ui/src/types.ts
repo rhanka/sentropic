@@ -89,6 +89,7 @@ export interface AuthUiLabels {
   loginLostDevice: string;
   loginLostDeviceTitle: string;
   loginNoAccount: string;
+  loginNoAccountPrompt?: string;
   loginRegisterNewDevice: string;
   loginBackToLogin: string;
   registerTitle: string;
@@ -99,12 +100,14 @@ export interface AuthUiLabels {
   registerGetCode: string;
   registerSendingCode: string;
   registerAlreadyHaveAccount: string;
+  registerAlreadyHaveAccountPrompt?: string;
   registerCodeLabel: string;
   registerCodeDigitLabel?: string;
   registerCodeHelp: string;
   registerVerifyCode: string;
   registerVerifyingCode: string;
   registerChangeEmail: string;
+  registerChangeEmailShort?: string;
   registerCodeVerifiedTitle: string;
   registerPasskeyButton: string;
   registerRegistering: string;
@@ -140,7 +143,9 @@ export interface AuthUiLabels {
   devicesSubtitle: string;
   devicesEmpty: string;
   devicesRegister: string;
+  devicesRegisterShort?: string;
   devicesAddNew: string;
+  devicesAddNewShort?: string;
   devicesRename: string;
   devicesRevoke: string;
   devicesUvEnabled: string;
@@ -157,9 +162,11 @@ export interface AuthUiLabels {
   devicePairDeviceNameLabel: string;
   devicePairDeviceNamePlaceholder: string;
   devicePairConfirm: string;
+  devicePairConfirmShort?: string;
   devicePairConfirming: string;
   devicePairSuccess: string;
   devicePairBack: string;
+  devicePairBackShort?: string;
   devicePairErrorCodeRequired: string;
   devicePairErrorNotFound: string;
   devicePairErrorGeneric: string;
@@ -185,5 +192,6 @@ export interface AuthUiLabels {
   identitiesConfirmUnlink: string;
   identitiesErrorUnlink: string;
   identitiesLinkAnother: string;
+  identitiesLinkAnotherShort?: string;
   identitiesLinkButton: string;
 }

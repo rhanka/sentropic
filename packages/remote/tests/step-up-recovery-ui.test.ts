@@ -21,6 +21,9 @@ const recoveryButtonLabels = {
   unquarantine: messages['recover.unquarantine'].en,
 };
 
+const reopenCopy = [messages['recover.reactivate.explain'].en, messages['recover.reactivate.short'].en];
+const leaveCopy = [messages['recover.unquarantine.explain'].en, messages['recover.unquarantine.short'].en];
+
 /** What the card of the locks says and offers, line by line. */
 function told(root: HTMLElement) {
   const card = root.querySelector<HTMLElement>('.remote-latch-banner')!;
@@ -250,12 +253,12 @@ test('should say in one card that a stop is on its way until the site has writte
   socket.emit(connState([], { control: 'killed', persisted: false, lastStop }));
   assert.deepEqual(told(root), writing, 'the summary alone says it too');
   socket.emit(connState(killed, { lastStop }));
-  assert.deepEqual(told(root), [done, recoveryButtonLabels.reactivate]);
+  assert.deepEqual(told(root), [done, ...reopenCopy]);
   // The site makes sure of its place: it would refuse the passkey, so there is no dead button.
   socket.emit(connState(killed, { lastStop, brokerFencePending: true }));
   assert.deepEqual(told(root), [done, messages['terminal.resuming'].en]);
   socket.emit(connState(killed));
-  assert.deepEqual(told(root), ['You stopped everything', recoveryButtonLabels.reactivate], 'without its hour');
+  assert.deepEqual(told(root), ['You stopped everything', ...reopenCopy], 'without its hour');
 
   // The site says its state again every two seconds: the button under the finger stays the same one.
   const lift = button(root, recoveryButtonLabels.reactivate);
@@ -310,7 +313,7 @@ test('should stop the site without its keys, and show what the site answered unt
   sockets[1].emit(connState([], { mode: 'full' }));
   assert.deepEqual(told(root), ['You stopped everything'], 'nor does it hide one that is done');
   sockets[1].emit(connState(killed, { orderId }));
-  assert.deepEqual(told(root), ['You stopped everything', recoveryButtonLabels.reactivate]);
+  assert.deepEqual(told(root), ['You stopped everything', ...reopenCopy]);
   // Lifted from another screen while this one was cut: the next connection says that nothing is stopped any more.
   sockets[1].handlers.close({ code: 1006 });
   h.scheduler.advance(1_000);
@@ -458,7 +461,7 @@ test('should send a stop again when it never answers, and say that everything ma
     const { root, sockets: [socket] } = h.fixture;
     const doubt = () => root.textContent!.includes(messages['stop.noAnswer'].en);
     socket.emit(connState(quarantined));
-    const [why, lift] = told(root);
+    const [why, ...lift] = told(root);
     const waits = [messages['stop.writing'].en, why];
     button(root, messages['account.menu'].en).click();
     button(root, 'Stop all').click();
@@ -482,7 +485,7 @@ test('should send a stop again when it never answers, and say that everything ma
     releases[1]();
     await flush();
     h.scheduler.advance(60_000);
-    assert.deepEqual([told(root), doubt()], [['You stopped everything', why, lift], false], 'a stop that answered has no limit left');
+    assert.deepEqual([told(root), doubt()], [['You stopped everything', why, ...lift], false], 'a stop that answered has no limit left');
     assert.equal(stopsOf(h).length, 2);
     assert.equal(held(button(root, 'Stop all')), false);
   }
@@ -520,9 +523,9 @@ test('should show the quarantine with its own copy and the 2FA recovery button, 
   socket.emit(connState(quarantined, { persisted: false }));
   assert.deepEqual(told(root), [why], 'the site would refuse the passkey');
   socket.emit(connState(quarantined));
-  assert.deepEqual(told(root), [why, recoveryButtonLabels.unquarantine], 'the 2FA recovery path is explicit');
+  assert.deepEqual(told(root), [why, ...leaveCopy], 'the 2FA recovery path is explicit');
   socket.emit(connState(['killed', 'quarantined']));
-  assert.deepEqual(told(root), ['You stopped everything', recoveryButtonLabels.reactivate, why, recoveryButtonLabels.unquarantine],
+  assert.deepEqual(told(root), ['You stopped everything', ...reopenCopy, why, ...leaveCopy],
     'each lock has its own words and its own passkey');
   socket.emit(connState(noLatches, { mode: 'full', stateGeneration: '43' }));
   assert.deepEqual(told(root), [], 'the card leaves with the last lock');
@@ -889,7 +892,7 @@ test('should have no card and no passkey for a site that only holds, whatever ho
     { reason: 'held', control: 'held', latches: ['held'], persisted: false, recoveryAvailable: true }]) {
     socket.emit(connState(noLatches, extra));
     assert.deepEqual(told(root), [], extra.reason);
-    assert.doesNotMatch(root.textContent!, /passkey|lock|server|recover/i, extra.reason);
+    assert.doesNotMatch(root.querySelector('main')!.textContent!, /passkey|lock|server|recover/i, extra.reason);
     assert.ok(root.textContent!.includes(messages['terminal.resuming'].en));
   }
 });
@@ -1192,7 +1195,7 @@ test('should keep a new lock that lands while the recovery answer is in flight',
     page.socket.emit(connState(quarantined, { stateGeneration: generation }));
     await page.answer();
     assert.equal(page.card.hidden, false, `generation ${generation}: the new lock stays`);
-    assert.ok(page.card.textContent!.includes(recoveryButtonLabels.unquarantine));
+    assert.ok(page.card.textContent!.includes(leaveCopy[0]));
     assert.doesNotMatch(page.text(), /Stop lifted|open again/);
   }
 });

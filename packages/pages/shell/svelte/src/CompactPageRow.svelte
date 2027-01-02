@@ -133,7 +133,7 @@
   {/if}
   <div class="page-tools">
     {#if primary}
-      <Tooltip content={action}>
+      <Tooltip content={primary === 'access' ? $translate('Accès', 'Access') : action}>
         <IconButton variant="secondary" aria-label={action + ', ' + entry.title} aria-haspopup="dialog"
           disabled={busy} onclick={(event) => onprimary(event.currentTarget)}>
           {#if primary === 'access'}<Users size={16} aria-hidden="true" />{:else if primary === 'new'}<Plus size={16} aria-hidden="true" />{:else}<History size={16} aria-hidden="true" />{/if}
@@ -160,7 +160,7 @@
         <span>{$translate('Créée le', 'Created on')} <time datetime={entry.createdAt} title={exact.format(Date.parse(entry.createdAt))}>{day.format(Date.parse(entry.createdAt))}</time></span>
       </div>
       <Menu label={actions} tabindex={-1} dense onselect={select} items={[
-        { value: 'copy', label: $translate('Copier le lien', 'Copy link'), icon: Copy, disabled: !href },
+        { value: 'copy', label: $translate('Copier', 'Copy'), icon: Copy, disabled: !href },
         ...(accessAction ? [accessAction] : []),
         ...(phone && canDelete ? [{ value: 'delete', label: remove, icon: Trash2, danger: true, disabled: busy }] : []),
       ]} />

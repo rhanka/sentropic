@@ -14,15 +14,15 @@ test.describe('Public · WebAuthn Authentication', () => {
     await expect(page.getByRole('heading', { name: 'Connexion' })).toBeVisible();
     
     // Détecter l'état actuel de l'UI (WebAuthn ou magic link)
-    const webauthnButton = page.getByRole('button', { name: 'Se connecter avec WebAuthn' });
-    const magicLinkButton = page.getByRole('button', { name: 'Envoyer le lien magique' });
+    const webauthnButton = page.getByRole('button', { name: 'Connexion', exact: true });
+    const magicLinkButton = page.getByRole('button', { name: 'Envoyer', exact: true });
     const useMagicLinkButton = page.getByRole('button', { name: 'Utiliser un lien magique' });
     
     // Basculer en mode magic link si nécessaire (si WebAuthn est supporté)
     if (await useMagicLinkButton.isVisible()) {
       await useMagicLinkButton.click();
       // Attendre que le bouton magic link soit visible (plus fiable que le champ email)
-      await page.getByRole('button', { name: 'Envoyer le lien magique' }).waitFor({ state: 'visible', timeout: 2000 });
+      await page.getByRole('button', { name: 'Envoyer', exact: true }).waitFor({ state: 'visible', timeout: 2000 });
     }
     
     // Vérifier qu'au moins un bouton d'authentification est visible
@@ -35,14 +35,14 @@ test.describe('Public · WebAuthn Authentication', () => {
   test('devrait basculer vers le lien magique', async ({ page }) => {
     // Détecter l'état actuel de l'UI
     const useMagicLinkButton = page.getByRole('button', { name: 'Utiliser un lien magique' });
-    const webauthnButton = page.getByRole('button', { name: 'Se connecter avec WebAuthn' });
-    const magicLinkButton = page.getByRole('button', { name: 'Envoyer le lien magique' });
+    const webauthnButton = page.getByRole('button', { name: 'Connexion', exact: true });
+    const magicLinkButton = page.getByRole('button', { name: 'Envoyer', exact: true });
     
     if (await webauthnButton.isVisible() && await useMagicLinkButton.isVisible()) {
       // WebAuthn est supporté - cliquer pour basculer vers magic link
       await useMagicLinkButton.click();
       // Attendre que le bouton magic link soit visible (plus fiable que le champ email)
-      await page.getByRole('button', { name: 'Envoyer le lien magique' }).waitFor({ state: 'visible', timeout: 2000 });
+      await page.getByRole('button', { name: 'Envoyer', exact: true }).waitFor({ state: 'visible', timeout: 2000 });
       
       // Vérifier que l'interface change
       await expect(page.getByRole('heading', { name: 'Connexion' })).toBeVisible();
@@ -59,8 +59,8 @@ test.describe('Public · WebAuthn Authentication', () => {
 
   test('devrait gérer les erreurs de validation', async ({ page }) => {
     // Vérifier quel bouton est disponible
-    const webauthnButton = page.getByRole('button', { name: 'Se connecter avec WebAuthn' });
-    const magicLinkButton = page.getByRole('button', { name: 'Envoyer le lien magique' });
+    const webauthnButton = page.getByRole('button', { name: 'Connexion', exact: true });
+    const magicLinkButton = page.getByRole('button', { name: 'Envoyer', exact: true });
     
     if (await webauthnButton.isVisible()) {
       // Mode WebAuthn
@@ -85,7 +85,7 @@ test.describe('Public · WebAuthn Authentication', () => {
   test('devrait afficher le support d\'authentification', async ({ page }) => {
     // Attendre que le composant soit rendu (onMount exécuté)
     // Le bouton WebAuthn OU le message d'erreur doit apparaître
-    const webauthnButton = page.getByRole('button', { name: 'Se connecter avec WebAuthn' });
+    const webauthnButton = page.getByRole('button', { name: 'Connexion', exact: true });
     const errorMessage = page.locator('.text-red-800');
     
     // Attendre que l'un ou l'autre soit visible (garantit que onMount a été exécuté)
@@ -219,7 +219,7 @@ test.describe('Navigation Authentication', () => {
     await expect(page.locator('body')).toBeAttached();
     
     // Vérifier que les liens de navigation sont visibles
-    await expect(page.getByRole('link', { name: 'Connexion' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Connexion', exact: true })).toBeVisible();
   });
 
   test('devrait afficher le lien de connexion dans la navigation', async ({ page }) => {
@@ -234,7 +234,7 @@ test.describe('Navigation Authentication', () => {
     await page.waitForLoadState('networkidle');
     
     // Vérifier que le lien de connexion est présent
-    const loginLink = page.getByRole('link', { name: 'Connexion' });
+    const loginLink = page.getByRole('link', { name: 'Connexion', exact: true });
     await expect(loginLink).toBeVisible();
     
     // Cliquer sur le lien de connexion

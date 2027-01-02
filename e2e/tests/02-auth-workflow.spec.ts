@@ -1,9 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
 
 async function ensureMagicLinkMode(page: Page) {
-  const webauthnButton = page.getByRole('button', { name: 'Se connecter avec WebAuthn' });
+  const webauthnButton = page.getByRole('button', { name: 'Connexion', exact: true });
   const useMagicLinkButton = page.getByRole('button', { name: 'Utiliser un lien magique' });
-  const magicLinkButton = page.getByRole('button', { name: 'Envoyer le lien magique' });
+  const magicLinkButton = page.getByRole('button', { name: 'Envoyer', exact: true });
 
   const magicLinkAlreadyVisible = await magicLinkButton.isVisible({ timeout: 1000 }).catch(() => false);
   if (magicLinkAlreadyVisible) {
@@ -44,7 +44,7 @@ test.describe('Public · WebAuthn Complete Authentication Workflow', () => {
     await page.waitForLoadState('domcontentloaded');
     
     // Vérifier que les éléments d'authentification sont présents
-    const loginLink = page.getByRole('link', { name: 'Connexion' });
+    const loginLink = page.getByRole('link', { name: 'Connexion', exact: true });
     await expect(loginLink).toBeVisible();
     
     // Cliquer sur le lien de connexion
@@ -187,15 +187,15 @@ test.describe('WebAuthn Security Features', () => {
     await expect(page.getByRole('heading', { name: 'Connexion' })).toBeVisible();
     
     // Détecter l'état actuel de l'UI (WebAuthn ou magic link)
-    const webauthnButton = page.getByRole('button', { name: 'Se connecter avec WebAuthn' });
-    const magicLinkButton = page.getByRole('button', { name: 'Envoyer le lien magique' });
+    const webauthnButton = page.getByRole('button', { name: 'Connexion', exact: true });
+    const magicLinkButton = page.getByRole('button', { name: 'Envoyer', exact: true });
     const useMagicLinkButton = page.getByRole('button', { name: 'Utiliser un lien magique' });
     
     // Basculer en mode magic link si nécessaire (si WebAuthn est supporté)
     if (await useMagicLinkButton.isVisible()) {
       await useMagicLinkButton.click();
       // Attendre que le bouton magic link soit visible (plus fiable que le champ email)
-      await page.getByRole('button', { name: 'Envoyer le lien magique' }).waitFor({ state: 'visible', timeout: 2000 });
+      await page.getByRole('button', { name: 'Envoyer', exact: true }).waitFor({ state: 'visible', timeout: 2000 });
     }
     
     // Vérifier qu'au moins un bouton d'authentification est visible
@@ -210,7 +210,7 @@ test.describe('WebAuthn Security Features', () => {
     await page.waitForLoadState('domcontentloaded');
     
     // Selon WORKFLOW_AUTH.md, la page login n'affiche que le bouton WebAuthn (pas de champ email)
-    const webauthnButton = page.getByRole('button', { name: 'Se connecter avec WebAuthn' });
+    const webauthnButton = page.getByRole('button', { name: 'Connexion', exact: true });
 
     await expect(webauthnButton).toBeVisible();
     await expect(webauthnButton).toBeEnabled();
@@ -290,7 +290,7 @@ test.describe('WebAuthn Error Recovery', () => {
     await page.waitForLoadState('domcontentloaded');
     
     // Selon WORKFLOW_AUTH.md, la page login n'affiche que le bouton WebAuthn
-    const webauthnButton = page.getByRole('button', { name: 'Se connecter avec WebAuthn' });
+    const webauthnButton = page.getByRole('button', { name: 'Connexion', exact: true });
     await expect(webauthnButton).toBeVisible();
     
     // Simuler une erreur en interceptant les appels WebAuthn
@@ -322,7 +322,7 @@ test.describe('WebAuthn Error Recovery', () => {
     await page.waitForLoadState('domcontentloaded');
     
     // Selon WORKFLOW_AUTH.md, la page login n'affiche que le bouton WebAuthn
-    const webauthnButton = page.getByRole('button', { name: 'Se connecter avec WebAuthn' });
+    const webauthnButton = page.getByRole('button', { name: 'Connexion', exact: true });
     await expect(webauthnButton).toBeVisible();
     
     // Simuler une erreur temporaire
