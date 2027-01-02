@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { InjectedPgDriver, PgSession, SqlStatement } from '../../src/storage/postgres/protocol.js';
 
-const baselineSql = (data: string) => `WITH RECURSIVE coverage(chain, node, depth) AS (
+export const baselineSql = (data: string) => `WITH RECURSIVE coverage(chain, node, depth) AS (
       SELECT id, id, 1 FROM unnest($2::text[]) AS ids(id)
       UNION ALL
       SELECT c.chain, CASE WHEN jsonb_array_length(parents) = 1 THEN parents->>0 END, c.depth + 1

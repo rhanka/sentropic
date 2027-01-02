@@ -29,22 +29,33 @@ const batchedCoverage = async (context: Coverage, chains: readonly string[]) => 
       if (!Array.isArray(decoded)) throw new PostgresStorageError('corruption');
       if (barrier !== null || disposed !== null) return false;
       if (!decoded.length) return true;
-      if (decoded.length !== 1 || typeof decoded[0] !== 'string') return false;
+      if (decoded.length !== 1 || decoded[0] === null) return false;
+      // Use PostgreSQL's exact JSONB text conversion for non-string nodes.
+      if (typeof decoded[0] !== 'string') return null;
       node = decoded[0];
     }
     return false;
   };
-  const available = await Promise.all([...new Set(chains)].map(async (chain) => await visible(chain) ? [chain] : []));
-  return new Set(available.flat());
+  const seeds = [...new Set(chains)];
+  const available = new Set<string>();
+  const sqlSeeds: string[] = [];
+  const walks = await Promise.allSettled(seeds.map(visible));
+  for (const [index, walk] of walks.entries()) {
+    if (walk.status === 'rejected') throw walk.reason;
+    if (walk.value === null) sqlSeeds.push(seeds[index]!);
+    else if (walk.value) available.add(seeds[index]!);
+  }
+  if (sqlSeeds.length) {
+    for (const chain of await sqlCoverage(context, sqlSeeds)) available.add(chain);
+  }
+  return available;
 };
 
 // Discover each node once, even when several chains share an ancestor.
 // Then walk from unblocked roots towards their children. Cycles and invalid
 // parent lists have no path to such a root, and depth is counted per chain.
 // All map lookups use the current root, including for retained cursors.
-export const availableChains = async (context: Coverage, chains: readonly string[]) => {
-  if (!chains.length) return new Set<string>();
-  if (context.session instanceof PgReadBatch) return batchedCoverage(context, chains);
+const sqlCoverage = async (context: Coverage, chains: readonly string[]) => {
   const data = quotePgIdentifier(context.layout.dataSchema);
   const result = await context.session.execute({
     text: `WITH RECURSIVE seeds AS (
@@ -79,6 +90,11 @@ export const availableChains = async (context: Coverage, chains: readonly string
     values: [context.currentRoot, chains],
   });
   return new Set(result.rows.map((row) => decodePgText(row.chain)));
+};
+
+export const availableChains = async (context: Coverage, chains: readonly string[]) => {
+  if (!chains.length) return new Set<string>();
+  return context.session instanceof PgReadBatch ? batchedCoverage(context, chains) : sqlCoverage(context, chains);
 };
 
 // Count exactly the JSON envelope used for continuation, encoding each entry once.

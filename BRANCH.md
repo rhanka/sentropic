@@ -77,4 +77,5 @@
   - [x] Batch child reads at one root and compare authority, availability, ordering, and continuation with the previous page.
   - [x] Record SQL by caller and statement, map lookups and timings in the CI coverage page test.
   - [x] Prepare the Pages integration and qualify it against the candidate archive.
+  - [x] Check non-string coverage parents against the pre-change SQL in both read paths.
   - [ ] Regenerate the Pages standalone lock after the registry release.
