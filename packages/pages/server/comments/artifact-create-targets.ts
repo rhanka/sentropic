@@ -2,12 +2,13 @@ import { parse, type DefaultTreeAdapterTypes as Html } from 'parse5';
 import { elementRef, type ElementRef } from '../../core/src/review/anchor.ts';
 
 export type CommentTarget = Pick<ElementRef, 'id' | 'role' | 'text'>;
-export const commentIdPattern = '^[A-Za-z_][A-Za-z0-9_.:-]{0,159}$';
+export const commentIdPattern = '^[^\\s\\u0000-\\u001f\\u007f]{1,160}$';
 
 type Node = Html.ChildNode;
 type Element = Html.Element;
 const isElement = (node: Node): node is Element => 'tagName' in node;
 const attr = (node: Element, name: string) => node.attrs.find((a) => a.name === name && !a.namespace)?.value;
+const opaque = new Set('details dialog iframe img noscript select table td th template tr video'.split(' '));
 const inline = new Set('a abbr b bdi bdo cite code del em i ins kbd mark q s samp small span strong sub sup time u var wbr'.split(' '));
 const roles = new Map(Object.entries({
   p: 'paragraph', li: 'listitem', ul: 'list', ol: 'list', a: 'link', figcaption: 'caption',
@@ -25,8 +26,9 @@ function label(node: Element, depth = 0): string | undefined {
     if (child.nodeName === '#text' && 'value' in child) text += child.value;
     if (!isElement(child)) continue;
     if (attr(child, 'hidden') !== undefined) continue;
+    if (attr(child, 'style') !== undefined) return;
     if (child.tagName === 'br') { text += ' '; continue; }
-    if (!inline.has(child.tagName) || attr(child, 'style') !== undefined) return;
+    if (!inline.has(child.tagName)) return;
     const part = label(child, depth + 1);
     if (part === undefined) return;
     text += part;
@@ -34,27 +36,33 @@ function label(node: Element, depth = 0): string | undefined {
   return text;
 }
 
+function selectorFor(id: string) {
+  // Escape the same leading digits and punctuation as CSS.escape in the reader.
+  const escaped = id.replace(/^[0-9]|(?<=^-)\d|[^a-zA-Z0-9_-\u0080-\uffff]|^-(?=$)/g,
+    (char) => /\d/.test(char) ? '\\' + char.charCodeAt(0).toString(16) + ' ' : '\\' + char);
+  return '#' + escaped;
+}
+
 function reference(node: Element, body: Element, id: string): ElementRef | undefined {
   const supplied = attr(node, 'role');
   const role = supplied && !['none', 'presentation', 'main', 'document'].includes(supplied) ? supplied
     : /^h[1-6]$/.test(node.tagName) ? 'heading' : roles.get(node.tagName)
     ?? (node.tagName === 'div' && node.childNodes.some((child) => 'value' in child && /\S/.test(child.value)) ? 'group' : undefined);
-  if (!role || role === 'column') return;
+  if (!role || role === 'column' || opaque.has(node.tagName)) return;
   let ancestor: Html.ParentNode | null = node;
   while (ancestor && ancestor !== body) {
     if (!('tagName' in ancestor) || ancestor.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
-      /^(button|details|dialog|iframe|img|noscript|select|table|template|video)$/.test(ancestor.tagName) && ancestor !== node ||
-      /^(details|dialog|iframe|img|noscript|select|table|td|th|template|tr|video)$/.test(ancestor.tagName) ||
-      attr(ancestor, 'hidden') !== undefined || attr(ancestor, 'style') !== undefined || ancestor.tagName.includes('-')) return;
+      opaque.has(ancestor.tagName) || attr(ancestor, 'hidden') !== undefined ||
+      attr(ancestor, 'style') !== undefined || ancestor.tagName.includes('-')) return;
+    const ancestorRole = attr(ancestor, 'role');
+    if (ancestor !== node && (ancestor.tagName === 'button' || ancestorRole === 'img' || ancestorRole === 'button')) return;
     ancestor = ancestor.parentNode;
   }
   if (ancestor !== body || node === body || attr(body, 'hidden') !== undefined || attr(body, 'style') !== undefined) return;
   const raw = label(node);
-  if (raw === undefined) return;
-  const text = (collapsed(raw) || collapsed(attr(node, 'alt') || attr(node, 'aria-label') || '')).slice(0, 256);
-  if (!text || !collapsed(raw)) return;
-  const path = '#' + id.replace(/[.:-]/g, '\\$&');
-  const ref = { id, role, path, text };
+  const text = raw === undefined ? '' : collapsed(raw).slice(0, 256);
+  if (!text) return;
+  const ref = { id, role, path: selectorFor(id), text };
   return elementRef(ref) ? ref : undefined;
 }
 
@@ -72,6 +80,7 @@ export function findCommentTargets(html: string, targets: readonly CommentTarget
     if (id) ids.get(id)?.push(node);
     if (node.tagName === 'style' || (node.tagName === 'link' && /(?:^|\s)stylesheet(?:\s|$)/i.test(attr(node, 'rel') ?? '')) ||
       (node.tagName === 'script' && !['application/json', 'application/ld+json'].includes(attr(node, 'type') ?? '')) ||
+      (node.tagName === 'template' && attr(node, 'shadowrootmode') !== undefined) ||
       node.attrs.some(({ name }) => /^on/i.test(name)) ||
       (node.tagName === 'meta' && /^(refresh|content-type)$/i.test(attr(node, 'http-equiv') ?? ''))) dynamic = true;
     for (const child of node.childNodes) work.push(child);
