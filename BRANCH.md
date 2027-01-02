@@ -58,7 +58,7 @@
   - [x] Centre the empty state and shorten the phone and session actions.
   - [ ] Check `phone-share.browser.ts`, `phone.browser.ts`, and the terminal and chat control suites.
 - [ ] **Lot 2 — Pages**
-  - [ ] Shorten publication, sharing, outbox and read-access actions.
+  - [x] Shorten publication, sharing, outbox and read-access actions.
   - [ ] Check the affected publication, reader and sharing browser suites.
 - [ ] **Lot 3 — Auth**
   - [ ] Update the Auth presets, IdP actions and matching browser selectors.

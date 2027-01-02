@@ -189,7 +189,7 @@ test('the responsive actions preserve clipboard position, confirm deletion and r
   assert.equal(await actions.evaluate(node => node === document.activeElement), true);
 
   await actions.click();
-  await menu.getByRole('menuitem', { name: 'Copy link' }).click();
+  await menu.getByRole('menuitem', { name: 'Copy' }).click();
   await page.getByRole('status').filter({ hasText: /Link copied/ }).waitFor();
   assert.equal(await page.locator('body').getAttribute('data-copied'), site + '/p/potager');
   assert.deepEqual(await row.boundingBox(), before);
@@ -199,7 +199,7 @@ test('the responsive actions preserve clipboard position, confirm deletion and r
     } });
   });
   await actions.click();
-  await menu.getByRole('menuitem', { name: 'Copy link' }).click();
+  await menu.getByRole('menuitem', { name: 'Copy' }).click();
   await page.getByRole('status').filter({ hasText: /Could not copy the link/ }).waitFor();
 
   const confirmation = page.getByRole('alertdialog', { name: 'Delete the page?' });
@@ -238,7 +238,7 @@ test('publishing keeps errors and limits in the dialog and puts the new page fir
   const dialog = page.getByRole('dialog', { name: 'Publish a page' });
   const title = dialog.getByRole('textbox', { name: 'Title' });
   assert.equal(await title.getAttribute('maxlength'), '160');
-  assert.equal(await dialog.getByRole('button', { name: 'Upload individual files' }).count(), 1);
+  assert.equal(await dialog.getByRole('button', { name: 'Files', exact: true }).count(), 1);
   await title.fill('Fresh page');
   const files = dialog.locator('input[type=file]');
   await files.setInputFiles({ name: 'invalid.txt', mimeType: 'text/plain', buffer: Buffer.from('wrong file') });
@@ -262,7 +262,7 @@ test('switching upload methods clears the failed single-file attempt', async t =
   const { page } = await compactList(t, { browserUpload: true }, 1440);
   await page.getByRole('button', { name: 'Publish', exact: true }).press('Enter');
   const form = page.getByRole('dialog', { name: 'Publish a page' });
-  const separate = form.getByRole('button', { name: 'Upload individual files' });
+  const separate = form.getByRole('button', { name: 'Files', exact: true });
   await form.getByRole('textbox', { name: 'Title' }).fill('Fresh page');
   await form.locator('input[type=file]').setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Fresh page</h1>') });
   await form.getByRole('button', { name: 'Publish', exact: true }).press('Enter');
@@ -290,7 +290,7 @@ for (const [width, tryPublish] of [[390, false], [1440, true]] as const) {
     await dialog.locator('input[type=file]').setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Updated</h1>') });
     await Promise.all([
       page.waitForRequest('**/api/artifacts_list'),
-      dialog.getByRole('button', { name: 'Publish version' }).press('Enter'),
+      dialog.getByRole('button', { name: 'Publish', exact: true }).press('Enter'),
     ]);
     const publish = page.getByRole('button', { name: 'Publish', exact: true });
     try {
@@ -315,7 +315,7 @@ test('the live region announces repeated deletions and version publications', as
     await page.getByRole('button', { name: 'New version, ' + title }).press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Publish a new version' });
     await dialog.locator('input[type=file]').setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Updated</h1>') });
-    await dialog.getByRole('button', { name: 'Publish version' }).press('Enter');
+    await dialog.getByRole('button', { name: 'Publish', exact: true }).press('Enter');
     await dialog.waitFor({ state: 'hidden' });
   }
   for (const title of ['Plan du potager', 'Private draft']) {
@@ -350,7 +350,7 @@ test('permissions control the heading, publish form and first icon', async t => 
       await publish.click();
       const dialog = page.getByRole('dialog', { name: 'Publish a page' });
       assert.equal(await dialog.getByRole('textbox', { name: 'Title' }).getAttribute('maxlength'), '200');
-      assert.equal(await dialog.getByRole('button', { name: 'Upload individual files' }).count(), 0);
+      assert.equal(await dialog.getByRole('button', { name: 'Files', exact: true }).count(), 0);
       await page.keyboard.press('Escape');
       assert.equal(await publish.evaluate(node => node === document.activeElement), true);
     }

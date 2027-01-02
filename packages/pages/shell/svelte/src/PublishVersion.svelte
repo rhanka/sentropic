@@ -40,5 +40,5 @@
     maxlength={expectedCurrentReleaseId ? 160 : 200} disabled={busy} />
   <PageUploadFile bind:files {busy} />
   {#if error}<Alert tone="error" title={error} />{/if}
-  <Button type="submit" disabled={busy || !file || !!fileError}>{$translate('Publier la version', 'Publish version')}</Button>
+  <Button type="submit" disabled={busy || !file || !!fileError}>{$translate('Publier', 'Publish')}</Button>
 </form>

@@ -273,8 +273,10 @@
             </div>
             {#if moderation}
               {#if entry.role === 'commenter'}
-                <Button size="sm" variant="secondary" disabled={busy} onclick={() => change({ grantId: entry.grantId, role: 'viewer' })}>
-                  {$translate('Passer en lecteur', 'Change to viewer')}
+                <Button size="sm" variant="secondary" disabled={busy}
+                  aria-label={$translate('Passer en lecteur', 'Change to viewer')}
+                  onclick={() => change({ grantId: entry.grantId, role: 'viewer' })}>
+                  {$translate('Lecteur', 'Viewer')}
                 </Button>
               {:else}
                 <Tag>{$translate('Lecteur', 'Viewer')}</Tag>
@@ -303,10 +305,12 @@
   {#snippet footer()}
     <div class="share-footer">
       {#if !moderation}
+        <p class="field-hint">{$translate('Copie le lien de cette page pour le partager.', 'Copy this page’s link to share it.')}</p>
         {#if (!owner?.isYou || visibilityLoaded) && accessChoice(visibility) === 'private' && !accessRequest}
           <p class="field-hint">{$translate('Seules les personnes listées peuvent ouvrir ce lien.', 'Only the people listed can open this link.')}</p>
         {/if}
-        <Button variant="secondary" onclick={copyLink}>{$translate('Copier le lien', 'Copy link')}</Button>
+        <Button variant="secondary" aria-label={$translate('Copier le lien', 'Copy link')}
+          onclick={copyLink}>{$translate('Copier', 'Copy')}</Button>
         {#if copied}<p class="field-hint" role="status">{$translate('Lien copié.', 'Link copied.')}</p>{/if}
       {/if}
     </div>

@@ -276,7 +276,7 @@
 
   const canShareAction = $derived(!!gate?.canShare && !account?.readOnly);
   const actions = $derived([
-    { value: 'copy', icon: Copy, label: $translate('Copier le lien', 'Copy link'), onclick: copyPage },
+    { value: 'copy', icon: Copy, label: $translate('Copier', 'Copy'), onclick: copyPage },
     { value: 'standalone', icon: ExternalLink, label: $translate('Ouvrir seule', 'Open on its own'),
       onclick: () => {
         const page = new URL(location.href);
@@ -370,7 +370,8 @@
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard scrolling for long comments.) -->
         <div class="outbox-text" role="region" tabindex="0" aria-label={$translate('Texte du commentaire', 'Comment text')}>{item.text}</div>
         <div class="outbox-actions">
-          <Button size="sm" variant="secondary" onclick={() => void copyOutboxText(item.text)}>{$translate('Copier le texte', 'Copy text')}</Button>
+          <Button size="sm" variant="secondary" aria-label={$translate('Copier le texte', 'Copy text')}
+            onclick={() => void copyOutboxText(item.text)}>{$translate('Copier', 'Copy')}</Button>
           <Button size="sm" variant="secondary" onclick={() => void outbox.remove(item.id)}>{$translate('Supprimer', 'Delete')}</Button>
         </div>
       {/snippet}

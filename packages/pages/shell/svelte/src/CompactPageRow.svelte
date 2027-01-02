@@ -160,7 +160,7 @@
         <span>{$translate('Créée le', 'Created on')} <time datetime={entry.createdAt} title={exact.format(Date.parse(entry.createdAt))}>{day.format(Date.parse(entry.createdAt))}</time></span>
       </div>
       <Menu label={actions} tabindex={-1} dense onselect={select} items={[
-        { value: 'copy', label: $translate('Copier le lien', 'Copy link'), icon: Copy, disabled: !href },
+        { value: 'copy', label: $translate('Copier', 'Copy'), icon: Copy, disabled: !href },
         ...(accessAction ? [accessAction] : []),
         ...(phone && canDelete ? [{ value: 'delete', label: remove, icon: Trash2, danger: true, disabled: busy }] : []),
       ]} />

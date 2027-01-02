@@ -965,13 +965,13 @@ test('the signed-in owner header fits phones and keeps all page actions availabl
   const labels = {
     fr: {
       pin: "Désépingler l'en-tête", comments: 'Commentaires, 12 fils ouverts', menu: 'Menu du site', close: 'Fermer',
-      actions: ['Partager', 'Copier le lien', 'Ouvrir seule', 'Versions', 'Supprimer', 'Compte de Camille', 'Se déconnecter',
+      actions: ['Partager', 'Copier', 'Ouvrir seule', 'Versions', 'Supprimer', 'Compte de Camille', 'Se déconnecter',
         'Clair', 'Sombre', 'Automatique', 'Langue du navigateur', 'Français', 'English'],
       exports: ['Télécharger les commentaires (Markdown)', 'Télécharger les commentaires (JSON)'],
     },
     en: {
       pin: 'Unpin the header', comments: 'Comments, 12 open threads', menu: 'Site menu', close: 'Close',
-      actions: ['Share', 'Copy link', 'Open on its own', 'Versions', 'Delete', 'Account for Camille', 'Sign out',
+      actions: ['Share', 'Copy', 'Open on its own', 'Versions', 'Delete', 'Account for Camille', 'Sign out',
         'Light', 'Dark', 'Automatic', 'Browser language', 'Français', 'English'],
       exports: ['Download the comments (Markdown)', 'Download the comments (JSON)'],
     },
@@ -1778,7 +1778,7 @@ test('the Versions dialog returns focus to the page actions trigger', { timeout:
     await dialog.waitFor({ timeout: 15_000 });
     // While the version list loads the dialog is busy and dismissible=false,
     // so wait for the settled publish form before closing either way.
-    await dialog.getByRole('button', { name: 'Publier la version', exact: true }).waitFor({ timeout: 15_000 });
+    await dialog.getByRole('button', { name: 'Publier', exact: true }).waitFor({ timeout: 15_000 });
     if (escape) await page.keyboard.press('Escape');
     else await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
     await dialog.waitFor({ state: 'hidden', timeout: 15_000 });
@@ -1869,7 +1869,7 @@ test('the home Versions dialog returns focus to its card button', { timeout: 120
   const close = async (escape: boolean) => {
     await button.click();
     await dialog.waitFor({ timeout: 15_000 });
-    await dialog.getByRole('button', { name: 'Publier la version', exact: true }).waitFor({ timeout: 15_000 });
+    await dialog.getByRole('button', { name: 'Publier', exact: true }).waitFor({ timeout: 15_000 });
     if (escape) await page.keyboard.press('Escape');
     else await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
     await dialog.waitFor({ state: 'hidden', timeout: 15_000 });
@@ -1932,7 +1932,7 @@ test('the home upload-files dialog returns focus to its opener', { timeout: 120_
   const { page } = await openPagesHomeProbe(t, { artifacts: true, browserUpload: true });
   const dialog = page.getByRole('dialog', { name: 'Publier une page' });
   const publish = page.getByRole('button', { name: 'Publier', exact: true });
-  const button = page.getByRole('button', { name: 'Envoyer des fichiers séparés', exact: true });
+  const button = page.getByRole('button', { name: 'Fichiers', exact: true });
   const close = async (escape: boolean) => {
     await publish.click();
     await button.click();

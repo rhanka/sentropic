@@ -132,7 +132,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
         assert.equal(hosts.stagedWrites, 0);
         await stageFiles({ name: 'notes.html', mimeType: 'text/html', buffer: Buffer.from('<p>Draft</p>') });
         await staging.getByText('Uploaded notes.html').waitFor();
-        await upload.getByRole('button', { name: 'Review files' }).click();
+        await upload.getByRole('button', { name: 'Review', exact: true }).click();
         await upload.getByText('Add index.html before publishing.').waitFor();
         assert.equal(await upload.getByRole('button', { name: 'Publish page' }).isDisabled(), true);
         assert.equal(hosts.releases.size, 0);
@@ -143,7 +143,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
       await staging.getByText('Uploaded index.html').waitFor();
       const uploadPath = new URL(staging.url()).pathname;
       await staging.close();
-      await upload.getByRole('button', { name: 'Review files' }).click();
+      await upload.getByRole('button', { name: 'Review', exact: true }).click();
       await upload.getByRole('listitem').filter({ hasText: 'index.html' }).waitFor();
       await upload.getByRole('button', { name: 'Publish page' }).click();
       await upload.getByRole('button', { name: 'Copy Pages link' }).click();
@@ -167,7 +167,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
       ]);
       assert.match(shell!.headers()['content-security-policy'], new RegExp(`connect-src 'self'; frame-src ${raw.replaceAll('.', '\\.')}(?:;|$)`));
       await assertHandoffCookie(start, '__Host-pages_prehandoff');
-      assert.equal(await page.getByRole('button', { name: 'Allow reader' }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Allow', exact: true }).count(), 0);
       const granted = requests.findIndex((url) => url === `${link}reader-consents/grant`);
       assert.ok(granted >= 0, 'no consent grant request');
       assert.ok(requests.findIndex((url) => url.startsWith(raw)) > granted, 'the raw origin was reached before consent');
