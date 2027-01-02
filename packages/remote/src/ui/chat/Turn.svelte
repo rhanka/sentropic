@@ -30,7 +30,7 @@
   const content = $derived(turn.blocks.map(block => block.type === 'text' ? block.text : '').join(''));
   const original = $derived(deliveryText ?? content);
   const labels = $derived(words(locale));
-  const editLabel = $derived(turn.delivery?.refused ? messages['chat.takeBack'][locale] : labels.edit);
+  const editLabel = $derived(turn.delivery?.refused ? messages['chat.takeBackLabel'][locale] : labels.edit);
   const answer = $derived(turn.blocks.flatMap(block => block.type === 'text' ? block.text : []).join('\n\n'));
   const lines = $derived(read && turn.role === 'assistant' && turn.status === 'completed' && !turn.outcome ? linesOf(answer, locale) : []);
   const lastText = $derived(lines.length ? turn.blocks.filter(block => block.type === 'text').at(-1)?.id : undefined);

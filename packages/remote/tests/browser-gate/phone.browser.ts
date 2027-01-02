@@ -493,6 +493,7 @@ test('should require a workstation check after uncertain input and never replay 
   await checked.waitFor();
   const attempt = sentText(page, text);
   await attempt.getByText(fr('terminal.send.uncertain'), { exact: true }).waitFor();
+  await attempt.getByText(fr('control.unsure'), { exact: true }).waitFor();
   assert.equal(await received(page, text).count(), 0);
   assert.equal(await attempt.getByRole('button', { name: fr('control.checked') }).count(), 1);
   assert.equal(await send.isDisabled(), true);
@@ -521,7 +522,7 @@ test('should retain the draft on refusal and send only on a fresh tap', async t 
   assert.ok(await inSight(heldNotice(page)));
   assert.equal(await input.inputValue(), text);
   await input.fill('');
-  await refused.getByRole('button', { name: fr('chat.takeBack'), exact: true }).tap();
+  await refused.getByRole('button', { name: fr('chat.takeBackLabel'), exact: true }).tap();
   assert.deepEqual([desk.typed(), await input.inputValue()], ['', text]);
   desk.says.control = 'granted';
   await send.tap();

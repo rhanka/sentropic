@@ -20,6 +20,7 @@
   - `packages/auth-ui/tests/**`
   - `packages/auth-ui/package.json`
   - `apps/auth-idp/web/src/**`
+  - `apps/auth-idp/web/package-lock.json`
   - `apps/auth-idp/screen-smoke.ts`
   - `apps/auth-idp/smoke/auth-words-screens.ts`
   - `e2e/tests/**`
@@ -54,7 +55,7 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify the worktree and identify the label owners.
 - [ ] **Lot 1 — Remote**
-  - [ ] Centre the empty state and shorten the phone and session actions.
+  - [x] Centre the empty state and shorten the phone and session actions.
   - [ ] Check `phone-share.browser.ts`, `phone.browser.ts`, and the terminal and chat control suites.
 - [ ] **Lot 2 — Pages**
   - [ ] Shorten publication, sharing, outbox and read-access actions.

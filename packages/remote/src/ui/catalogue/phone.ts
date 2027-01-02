@@ -226,6 +226,7 @@ export function phonePanel(doc: Document, send: typeof fetch, changed: () => voi
   return {
     panel, withdraw, focus: () => said.focus(),
     get visible() { return target !== undefined && view !== undefined; },
+    get showsAutomaticStart() { return view === 'phone.automatic'; },
     /** The workstation has answered on this link. */
     get ready() { return checked !== undefined && checked === at() && !working; },
     /** The person is in the middle of something here: no session opens by itself over it. */

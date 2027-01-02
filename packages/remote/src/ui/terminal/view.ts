@@ -951,6 +951,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     dropPaste();
     stopPrompt.show('terminal.stopExplain');
   });
+  setLabel(stop, 'terminal.stopLabel');
   function isTerminalPaneVisible(): boolean {
     if (!host.isConnected || host.hidden || host.closest('[hidden]')) return false;
     const win = doc.defaultView;
@@ -992,7 +993,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (bytes) sendInput(bytes, 'user');
     surface.focus();
   }, () => { paste = undefined; surface.focus(); });
-  const stopPrompt = confirmation(view, 'terminal.stop', () => { void confirmStop(); }, undefined, { danger: true });
+  const stopPrompt = confirmation(view, 'terminal.stopLabel', () => { void confirmStop(); }, undefined, { danger: true });
   async function confirmStop() {
     const target = address();
     if (!target || !stopIfIncarnation || stop.disabled) return;
