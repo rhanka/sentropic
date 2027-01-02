@@ -55,12 +55,12 @@ async function openHeld(t: TestContext, hold = true) {
   };
   const held: Held[] = [];
   let arrived = () => {};
-  const state = { hold };
+  const state = { hold, incompleteClose: false };
   await page.route((url) => url.pathname.startsWith('/api/comments/'), async (route: Route) => {
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() === 'POST') {
       const revision = path.match(/([^/]+)\/revisions$/);
-      if (!revision) return route.fulfill({ json: { hash: 'written' } });
+      if (!revision) return route.fulfill({ json: state.incompleteClose ? {} : { hash: 'written' } });
       const { content, idempotencyKey } = route.request().postDataJSON();
       const record = { hash: 'revised', body: content.body, provenance: { ...provenance,
         ...(idempotencyKey.startsWith('approve:') && { attribution: AI_APPROVED_SAME_TEXT_ATTRIBUTION }) } };
@@ -217,6 +217,7 @@ for (const kind of ['edit', 'approval'] as const) for (const late of [false, tru
     await page.getByRole('button', { name: 'Commentaires, 2 fils ouverts', exact: true }).waitFor();
     await freeze();
     state.hold = true;
+    state.incompleteClose = true;
     await resolve(2);
     const [older] = await next('/by-resource');
     add(3);
@@ -272,6 +273,7 @@ test('a new listing has its whole time, and the answers of an older one do not g
   await page.getByRole('button', { name: 'Commentaires, 2 fils ouverts', exact: true }).waitFor();
   await freeze();
   state.hold = true;
+  state.incompleteClose = true;
   await resolve(1);
   const [older] = await next('/by-resource');
   await forward(4000);

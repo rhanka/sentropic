@@ -2,7 +2,7 @@
 
 ## Objective
 - [x] Keep the current comment list after confirmed add, reply, edit, delete, close, and reopen actions.
-- [ ] Refresh after external writes and reconcile uncertain outcomes.
+- [x] Refresh after external writes and reconcile uncertain outcomes.
 
 ## Scope / Guardrails
 - [x] Work in `tmp/pages-comment-write` on `fix/pages-comments-write-inplace` from `origin/main`.
@@ -44,7 +44,7 @@
 - [x] Single isolated branch for one Pages fix.
 
 ## UAT Management (in orchestration context)
-- [ ] Verify the reader actions and cross-tab refresh with synthetic browser fixtures.
+- [x] Verify the reader actions and cross-tab refresh with synthetic browser fixtures.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -54,7 +54,9 @@
   - [x] Apply edit, delete, and lifecycle changes and keep reconciliation for incomplete results.
   - [x] Scope the poll mark to writes from outside the reader.
 - [ ] **Lot 2 — Regression coverage and draft PR**
-  - [ ] Test local writes, missing confirmation, concurrent listing, and external writes in `reader-comments-late.test.ts`.
-  - [ ] Test per-reader write marks in `page-writes.test.ts`.
-  - [ ] Run related reader and outbox tests with `make test-pages`.
-  - [ ] Run `make typecheck-pages`, `make scope-check`, and open a draft PR.
+  - [x] Verify add, reply, edit, delete, close, and external refresh in `comments-edit-delete.test.ts`.
+  - [x] Verify missing confirmation, lost responses, and concurrent listings in `reader-comments-late.test.ts` and `any-page-fallback.test.ts`.
+  - [x] Test per-reader write marks in `page-writes.test.ts`.
+  - [x] Run related reader and outbox tests with `make test-pages` and `make -f packages/pages/Makefile test-pages-db`.
+  - [x] Run `make typecheck-pages` and `make scope-check`.
+  - [ ] Open a draft PR.
