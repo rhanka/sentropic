@@ -2,17 +2,19 @@ import { createHash } from 'node:crypto';
 import { encodeAnchor } from '@sentropic/design-system-review-core';
 import { encodePin, readPin, type ElementRef, type Point } from '../../core/src/review/anchor.ts';
 import { AI_ATTRIBUTION } from '../../core/src/review/origin.ts';
-import { findCommentTargets, type CommentTarget } from './artifact-create-targets.ts';
+import { declaredRoles, findCommentTargets, targetReference, type CommentTarget } from './artifact-create-targets.ts';
 import { BODY_CODEC, type pageResource } from './validate-d12.ts';
 
 export const commentCreateLimit = 25;
 export const commentCreateRate = 10;
-export type ArtifactCommentInput = { text: string; target?: CommentTarget };
+export type ArtifactCommentInput = { text: string; target?: CommentTarget & { mode?: 'declared' } };
 export type ArtifactCreateCommand = { idempotencyKey: string; comments: ArtifactCommentInput[] };
+export const targetStatuses = ['page', 'verified', 'declared'] as const;
+type TargetStatus = (typeof targetStatuses)[number];
 type TargetError = 'target_not_found' | 'target_ambiguous' | 'target_unverifiable';
 export type ArtifactCreateResult =
-  | { ok: true; items: { threadId: string; commentId: string }[] }
-  | { ok: false; code: TargetError; index: number }
+  | { ok: true; items: { threadId: string; commentId: string; targetStatus: TargetStatus }[] }
+  | { ok: false; code: TargetError | 'invalid_target'; index: number }
   | { ok: false; code: 'not_found' | 'conflict' | 'page_changed' | 'rate_limited' | 'comments_busy' };
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -49,8 +51,18 @@ export async function createArtifactThreads(page: Page, command: ArtifactCreateC
   const first = await store.firstAnnotation(durableId(key, 0, 'annotation'));
   if (first && first.digest !== batchDigest) return { ok: false, code: 'conflict' };
   const releaseId = first?.releaseId ?? page.releaseId;
-  const targets = comments.flatMap(({ target }, index) => target ? [{ target, index }] : []);
+  const targets: { target: CommentTarget; index: number }[] = [];
   const refs = new Map<number, ElementRef>();
+  for (const [index, { target }] of comments.entries()) {
+    if (!target) continue;
+    if (target.mode === 'declared') {
+      const ref = declaredRoles.has(target.role) && targetReference(target);
+      if (!ref) return { ok: false, code: 'invalid_target', index };
+      refs.set(index, ref);
+    } else {
+      targets.push({ target, index });
+    }
+  }
   if (targets.length) {
     const html = await store.html(releaseId);
     if (html === undefined) return { ok: false, code: 'target_unverifiable', index: targets[0].index };
@@ -62,16 +74,17 @@ export async function createArtifactThreads(page: Page, command: ArtifactCreateC
     }
   }
 
-  const prepared = comments.map(({ text }, index) => ({
-    text, annotationId: durableId(key, index, 'annotation'), threadId: durableId(key, index, 'thread'),
+  const prepared = comments.map(({ text, target }, index) => ({
+    text, targetStatus: target ? target.mode ?? 'verified' : 'page',
+    annotationId: durableId(key, index, 'annotation'), threadId: durableId(key, index, 'thread'),
     commentId: durableId(key, index, 'comment'), visual: visualOf(resource, releaseId, batchDigest, refs.get(index)),
   }));
   const current = await store.current();
   if (!current) return { ok: false, code: 'not_found' };
   if (!first && current !== releaseId) return { ok: false, code: 'page_changed' };
-  const items = [];
+  const items: { threadId: string; commentId: string; targetStatus: TargetStatus }[] = [];
   const provenance = { attribution: AI_ATTRIBUTION };
-  for (const { text, annotationId, threadId, commentId, visual } of prepared) {
+  for (const { text, targetStatus, annotationId, threadId, commentId, visual } of prepared) {
     const primary = { resource, source: visual.anchor.source };
     // The first annotation binds this key to the entire payload and release.
     // Canonical receipts make each step replayable after a lost answer or a partial batch.
@@ -84,7 +97,7 @@ export async function createArtifactThreads(page: Page, command: ArtifactCreateC
       structureRevision: { id: threadId, hash: thread.hash }, annotationPin: { annotationId, revisionHash: annotation.hash },
       body: { text, codec: BODY_CODEC }, provenance });
     if (!comment) return { ok: false, code: 'conflict' };
-    items.push({ threadId, commentId });
+    items.push({ threadId, commentId, targetStatus });
   }
   return { ok: true, items };
 }

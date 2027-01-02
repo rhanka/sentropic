@@ -3,6 +3,15 @@ import { elementRef, type ElementRef } from '../../core/src/review/anchor.ts';
 
 export type CommentTarget = Pick<ElementRef, 'id' | 'role' | 'text'>;
 export const commentIdPattern = '^[^\\s\\u0000-\\u001f\\u007f]{1,160}$';
+// Roles emitted by the reader for semantic elements, plus explicit ARIA roles.
+// The synthetic column role needs table metadata that this tool does not take.
+export const declaredRoles = new Set(`alert alertdialog application article aside banner blockquote button caption card
+  cell checkbox code columnheader combobox complementary contentinfo definition deletion dialog directory emphasis feed
+  figure form generic graphics-document graphics-object graphics-symbol grid gridcell group header heading img input
+  insertion link list listbox listitem log marquee math menu menubar menuitem menuitemcheckbox menuitemradio meter
+  navigation note option paragraph progressbar quote radio radiogroup region row rowgroup rowheader scrollbar search
+  searchbox section separator slider spinbutton status strong subscript superscript switch tab table tablist tabpanel
+  term textbox time timer toolbar tooltip tree treegrid treeitem video`.split(/\s+/));
 
 type Node = Html.ChildNode;
 type Element = Html.Element;
@@ -43,6 +52,11 @@ function selectorFor(id: string) {
   return '#' + escaped;
 }
 
+export function targetReference({ id, role, text }: CommentTarget): ElementRef | undefined {
+  const ref = { id, role, path: selectorFor(id), text };
+  return elementRef(ref) ? ref : undefined;
+}
+
 function reference(node: Element, body: Element, id: string): ElementRef | undefined {
   const supplied = attr(node, 'role');
   const role = supplied && !['none', 'presentation', 'main', 'document'].includes(supplied) ? supplied
@@ -62,8 +76,7 @@ function reference(node: Element, body: Element, id: string): ElementRef | undef
   const raw = label(node);
   const text = raw === undefined ? '' : collapsed(raw).slice(0, 256);
   if (!text) return;
-  const ref = { id, role, path: selectorFor(id), text };
-  return elementRef(ref) ? ref : undefined;
+  return targetReference({ id, role, text });
 }
 
 export function findCommentTargets(html: string, targets: readonly CommentTarget[]) {
